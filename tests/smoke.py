@@ -9,6 +9,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import psycopg
 from relaybox import enqueue
@@ -103,23 +104,28 @@ class Handler:
 
 
 @contextmanager
-def worker(url, port):
-    with tempfile.TemporaryFile("w+") as log:
-        process = subprocess.Popen(
-            [WORKER],
-            env={**os.environ, "DATABASE_URL": url, "HANDLER_PORT": str(port)},
-            stderr=log,
-        )
+def relaybox(url, *arguments, **env):
+    """Run the binary. The process gets a `read_log` function."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory, "log")
+        with path.open("w") as log:
+            process = subprocess.Popen(
+                [WORKER, *arguments], env={**os.environ, "DATABASE_URL": url, **env}, stderr=log
+            )
+        process.read_log = path.read_text
         try:
             yield process
-            assert process.poll() in (None, -9), f"worker exited with {process.returncode}"
+            assert process.poll() in (None, -9), f"relaybox exited with {process.returncode}"
         except BaseException:
-            log.seek(0)
-            print("worker log:\n" + log.read(), file=sys.stderr)
+            print("relaybox log:\n" + process.read_log(), file=sys.stderr)
             raise
         finally:
             process.kill()
             process.wait()
+
+
+def worker(url, port, **env):
+    return relaybox(url, HANDLER_PORT=str(port), **env)
 
 
 def rollback_leaves_no_event(url):

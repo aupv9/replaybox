@@ -14,11 +14,14 @@ thuật trong mã và schema là `relaybox`.
 | `sql/001.sql` | Schema: bảng `relaybox.event` và hàm `relaybox.enqueue` |
 | `sql/claim.sql`, `sql/finish.sql` | Claim event theo lease, lưu kết quả có điều kiện |
 | `src/lib.rs` | Core: một tick, trait `Sink`, chính sách retry |
+| `src/metrics.rs`, `sql/backlog.sql` | Metric của worker và collector đọc backlog |
 | `src/main.rs` | Runtime: kết nối DB, polling, HTTP, reconnect |
+| `monitoring/` | Luật cảnh báo Prometheus và bài thử |
 | `adapters/` | Hàm enqueue cho Java (JDBC), Go (`database/sql`), Python (psycopg 3), Node (`pg`) |
 | `tests/smoke.py` | Worker thật với PostgreSQL thật |
 | `examples/consumer/` | Handler mẫu có inbox chống trùng (Python) |
 | `tests/consumer.py` | Handler mẫu khi mất ACK, worker bị kill và request trùng |
+| `tests/metrics.py` | Metric đúng, log và metric không lộ dữ liệu event |
 | `tests/clients/` | Cùng kịch bản commit, rollback, payload lỗi qua cả bốn adapter |
 
 ## Bắt đầu
@@ -69,6 +72,7 @@ thử và event có thể chuyển sang `dead`.
 |---|---|---|
 | `DATABASE_URL` | bắt buộc | PostgreSQL chứa outbox. Kết nối không dùng TLS |
 | `HANDLER_PORT` | `8080` | Port của handler trên `127.0.0.1` |
+| `METRICS_ADDR` | tắt | Địa chỉ phục vụ `/metrics`, ví dụ `127.0.0.1:9090`. Collector bắt buộc phải có |
 
 ## Ghi event
 
@@ -117,8 +121,37 @@ dòng `inbox` khi event tương ứng còn có thể được giao lại, kể c
 Lỗi thứ 1–5 được thử lại sau 1, 2, 4, 8, 16 giây. Lỗi thứ 6 chuyển event sang `dead` và chặn các
 event sau cùng key. Nếu worker chết, worker khác nhận lại event khi lease 30 giây hết hạn.
 
+## Quan sát
+
+Metric chia làm hai nguồn, đều ở định dạng Prometheus tại `/metrics`:
+
+| Nguồn | Metric | Ý nghĩa |
+|---|---|---|
+| Collector | `replaybox_events{state}` | Số event `ready`, `leased`, `dead` |
+| Collector | `replaybox_oldest_pending_seconds` | Tuổi event chưa xong lâu nhất, gồm cả `dead`; 0 khi rỗng |
+| Mỗi worker | `replaybox_attempts_total{outcome}` | `delivered`, `retry`, `dead`, `lost_lease`, `db_error` |
+| Mỗi worker | `replaybox_reclaims_total` | Số lần nhận lại event do lease hết hạn |
+| Mỗi worker | `replaybox_delivery_seconds` | Histogram thời gian một lần gọi handler |
+
+Chạy **đúng một** collector cho mỗi outbox, vì mọi collector đều đếm cùng một bảng:
+
+```bash
+make collector
+```
+
+Collector truy vấn DB mỗi lần được scrape. Nếu truy vấn lỗi, `/metrics` trả 503 thay vì số cũ.
+Event `done` không được đếm để tránh quét toàn bảng. `db_error` đếm mọi lỗi DB làm worker phải kết
+nối lại, kể cả khi chưa claim được event nào.
+
+`METRICS_ADDR` không có xác thực. Khi mở ra ngoài loopback để Prometheus đọc được, hãy giới hạn
+bằng network policy. Metric không chứa ID, key, payload hay token. Log có ID event để tra cứu,
+nhưng không có payload, token hay chuỗi kết nối.
+
+`monitoring/alerts.yml` có ba cảnh báo: có event `dead` (ngay lập tức), event chờ quá 60 giây kéo
+dài 5 phút, và mất metric của collector trong 5 phút.
+
 ## Chưa có
 
-Các mục P0 trước pilot chưa được triển khai: metric và cảnh báo (R06), công cụ replay có audit
-(R07), phân quyền DB, TLS, giới hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
+Các mục P0 trước pilot chưa được triển khai: công cụ replay có audit (R07), phân quyền DB,
+TLS, giới hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
 thuộc P1.

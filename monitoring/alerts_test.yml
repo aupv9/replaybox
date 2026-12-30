@@ -1,0 +1,63 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: healthy backlog is silent
+    interval: 1m
+    input_series:
+      - series: replaybox_events{state="dead"}
+        values: 0x20
+      - series: replaybox_oldest_pending_seconds
+        values: 60x20
+    alert_rule_test:
+      - { eval_time: 20m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
+      - { eval_time: 20m, alertname: ReplayboxPendingTooOld, exp_alerts: [] }
+      - { eval_time: 20m, alertname: ReplayboxCollectorDown, exp_alerts: [] }
+
+  - name: dead event alerts at once and clears after replay
+    interval: 1m
+    input_series:
+      - series: replaybox_events{state="dead"}
+        values: 0 2 2 0
+      - series: replaybox_events{state="ready"}
+        values: 5x3
+    alert_rule_test:
+      - { eval_time: 0m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
+      - eval_time: 1m
+        alertname: ReplayboxDeadEvents
+        exp_alerts:
+          - exp_labels: { severity: critical, state: dead }
+            exp_annotations:
+              summary: "2 dead event(s) are blocking their keys"
+              description: "Fix the handler and check the effect at the destination before replaying."
+      - { eval_time: 3m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
+
+  - name: old backlog alerts only after five minutes
+    interval: 1m
+    input_series:
+      - series: replaybox_oldest_pending_seconds
+        values: 90x10
+    alert_rule_test:
+      - { eval_time: 4m, alertname: ReplayboxPendingTooOld, exp_alerts: [] }
+      - eval_time: 5m
+        alertname: ReplayboxPendingTooOld
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "The oldest unfinished event is 1m 30s old"
+              description: "Check that workers are running, the handler answers 2xx, and no key is blocked."
+
+  - name: missing collector alerts
+    interval: 1m
+    input_series: []
+    alert_rule_test:
+      - { eval_time: 4m, alertname: ReplayboxCollectorDown, exp_alerts: [] }
+      - eval_time: 5m
+        alertname: ReplayboxCollectorDown
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "No replaybox backlog metrics are being collected"
+              description: "Check the collector process and its database access."

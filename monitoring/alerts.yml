@@ -1,0 +1,29 @@
+groups:
+  - name: replaybox
+    rules:
+      - alert: ReplayboxDeadEvents
+        expr: replaybox_events{state="dead"} > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $value }} dead event(s) are blocking their keys"
+          description: "Fix the handler and check the effect at the destination before replaying."
+
+      - alert: ReplayboxPendingTooOld
+        expr: replaybox_oldest_pending_seconds > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The oldest unfinished event is {{ $value | humanizeDuration }} old"
+          description: "Check that workers are running, the handler answers 2xx, and no key is blocked."
+
+      # Without the collector the two alerts above can never fire.
+      - alert: ReplayboxCollectorDown
+        expr: absent(replaybox_oldest_pending_seconds)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No replaybox backlog metrics are being collected"
+          description: "Check the collector process and its database access."

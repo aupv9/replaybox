@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer clients test example
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics alerts clients test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -21,6 +21,10 @@ build: ## Build worker (debug)
 run: build ## Run the worker, needs a handler on HANDLER_PORT (default 8080)
 	@DATABASE_URL="$(DATABASE_URL)" target/debug/relaybox
 
+collector: build ## Run the backlog collector on METRICS_ADDR (default 127.0.0.1:9091)
+	@DATABASE_URL="$(DATABASE_URL)" METRICS_ADDR="$${METRICS_ADDR:-127.0.0.1:9091}" \
+		target/debug/relaybox collector
+
 lint: ## Check formatting and clippy
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
@@ -34,10 +38,17 @@ smoke: build .venv/.installed ## Smoke test the worker against real PostgreSQL
 consumer: build .venv/.installed ## Test the example consumer against redelivery
 	$(PYTHON) tests/consumer.py
 
+metrics: build .venv/.installed ## Test metrics and log contents
+	$(PYTHON) tests/metrics.py
+
+alerts: ## Test the Prometheus alert rules (needs Docker)
+	docker run --rm -v "$(CURDIR)/monitoring:/monitoring:ro" --entrypoint promtool \
+		prom/prometheus:v3.17.0 test rules /monitoring/alerts_test.yml
+
 clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer clients ## Run all tests
+test: unit smoke consumer metrics alerts clients ## Run all tests
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f examples/consumer/schema.sql

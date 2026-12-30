@@ -1,7 +1,11 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use postgres::Client;
 use uuid::Uuid;
+
+use metrics::WorkerMetrics;
+
+pub mod metrics;
 
 const CLAIM: &str = include_str!("../sql/claim.sql");
 const FINISH: &str = include_str!("../sql/finish.sql");
@@ -25,7 +29,11 @@ fn retry_delay(failures: i32) -> Option<Duration> {
     (failures + 1 < MAX_FAILURES).then(|| Duration::from_secs(1 << failures))
 }
 
-pub fn tick(db: &mut Client, sink: &mut impl Sink) -> Result<Outcome, postgres::Error> {
+pub fn tick(
+    db: &mut Client,
+    sink: &mut impl Sink,
+    metrics: &WorkerMetrics,
+) -> Result<Outcome, postgres::Error> {
     let Some(row) = db.query_opt(CLAIM, &[])? else {
         return Ok(Outcome::Idle);
     };
@@ -34,7 +42,15 @@ pub fn tick(db: &mut Client, sink: &mut impl Sink) -> Result<Outcome, postgres::
     let failures: i32 = row.get("failures");
     let envelope: &str = row.get("envelope");
 
-    let (state, delay, outcome) = if sink.deliver(id, envelope) {
+    if row.get("reclaimed") {
+        metrics.reclaimed();
+    }
+
+    let started = Instant::now();
+    let accepted = sink.deliver(id, envelope);
+    metrics.delivery_took(started.elapsed());
+
+    let (state, delay, outcome) = if accepted {
         ("done", Duration::ZERO, Outcome::Delivered(id))
     } else if let Some(delay) = retry_delay(failures) {
         ("ready", delay, Outcome::Retry(id, delay))
@@ -43,11 +59,13 @@ pub fn tick(db: &mut Client, sink: &mut impl Sink) -> Result<Outcome, postgres::
     };
 
     let updated = db.execute(FINISH, &[&id, &token, &state, &delay.as_secs_f64()])?;
-    Ok(if updated == 1 {
+    let outcome = if updated == 1 {
         outcome
     } else {
         Outcome::LostLease(id)
-    })
+    };
+    metrics.finished(outcome);
+    Ok(outcome)
 }
 
 #[cfg(test)]

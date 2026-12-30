@@ -1,5 +1,5 @@
 WITH candidate AS (
-  SELECT e.seq
+  SELECT e.seq, e.state
   FROM relaybox.event e
   WHERE e.state IN ('ready', 'leased')
     AND e.available_at <= now()
@@ -22,6 +22,7 @@ RETURNING
   e.id,
   e.token,
   e.failures,
+  c.state = 'leased' AS reclaimed,
   jsonb_build_object(
     'id', e.id,
     'key', e.stream,
