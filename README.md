@@ -17,6 +17,8 @@ thuật trong mã và schema là `relaybox`.
 | `src/main.rs` | Runtime: kết nối DB, polling, HTTP, reconnect |
 | `adapters/` | Hàm enqueue cho Java (JDBC), Go (`database/sql`), Python (psycopg 3), Node (`pg`) |
 | `tests/smoke.py` | Worker thật với PostgreSQL thật |
+| `examples/consumer/` | Handler mẫu có inbox chống trùng (Python) |
+| `tests/consumer.py` | Handler mẫu khi mất ACK, worker bị kill và request trùng |
 | `tests/clients/` | Cùng kịch bản commit, rollback, payload lỗi qua cả bốn adapter |
 
 ## Bắt đầu
@@ -32,12 +34,33 @@ make test
 Test tự tạo và xóa database tạm. Mặc định dùng PostgreSQL của `make db-up`; đổi server bằng
 `TEST_DATABASE_URL` (role cần quyền CREATEDB).
 
-Chạy worker với ứng dụng của bạn:
+Chạy thử toàn luồng với handler mẫu. Tạo schema (một lần) rồi bật handler:
 
 ```bash
 make migrate
+```
+
+```bash
+make example
+```
+
+Ở terminal thứ hai, chạy worker:
+
+```bash
 make run
 ```
+
+Ở terminal thứ ba, ghi một event rồi xem kết quả:
+
+```bash
+psql postgresql://postgres:postgres@127.0.0.1:5432/postgres -c "SELECT relaybox.enqueue('order:O81', 'order.created.v1', '{\"orderId\":\"O81\",\"amountMinor\":120000,\"currency\":\"VND\"}')"
+```
+
+```bash
+psql postgresql://postgres:postgres@127.0.0.1:5432/postgres -c "SELECT * FROM revenue"
+```
+
+Khi dùng với ứng dụng của bạn, thay `make example` bằng handler của ứng dụng.
 
 Khởi động handler trước worker. Nếu handler chưa lắng nghe, mỗi lần gọi lỗi vẫn tính là một lượt
 thử và event có thể chuyển sang `dead`.
@@ -79,12 +102,23 @@ Worker gửi `POST /internal/outbox` với header `Idempotency-Key` bằng `id`:
 - Handler phải khử trùng theo `id`: cùng một event có thể tới nhiều lần.
 - `sequence` tăng dần trong một key nhưng có khoảng trống.
 
+`examples/consumer/` là handler mẫu. Handler ghi `id` vào bảng `inbox` trong cùng transaction với
+thay đổi nghiệp vụ và chỉ trả 204 sau khi commit. Khi áp dụng cho ngôn ngữ khác, giữ đúng trình tự:
+
+1. Kiểm tra nội dung và `Idempotency-Key`. Không hợp lệ thì trả 4xx.
+2. Trong một transaction, `INSERT INTO inbox … ON CONFLICT DO NOTHING RETURNING event_id`.
+3. Có dòng trả về: thực hiện nghiệp vụ. Không có: event đã xử lý, bỏ qua nghiệp vụ.
+4. Lỗi thì rollback cả hai và trả 5xx. Thành công thì commit rồi mới trả 204.
+
+Inbox chỉ bảo vệ thay đổi nằm trong cùng database. Nếu handler gọi dịch vụ khác, truyền `id` cho
+dịch vụ có hỗ trợ khử trùng. Tên consumer phải giữ nguyên giữa các replica và phiên bản. Chưa xóa
+dòng `inbox` khi event tương ứng còn có thể được giao lại, kể cả do replay hoặc khôi phục backup.
+
 Lỗi thứ 1–5 được thử lại sau 1, 2, 4, 8, 16 giây. Lỗi thứ 6 chuyển event sang `dead` và chặn các
 event sau cùng key. Nếu worker chết, worker khác nhận lại event khi lease 30 giây hết hạn.
 
 ## Chưa có
 
-Các mục P0 trước pilot chưa được triển khai: consumer mẫu với inbox (R05), metric và cảnh báo
-(R06), công cụ replay có audit (R07), phân quyền DB, TLS, giới hạn payload và dọn dữ liệu (R08),
-kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
+Các mục P0 trước pilot chưa được triển khai: metric và cảnh báo (R06), công cụ replay có audit
+(R07), phân quyền DB, TLS, giới hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
 thuộc P1.

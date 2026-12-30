@@ -302,15 +302,15 @@ def run(scenario):
     return error
 
 
-def main():
+def main(scenarios):
     if not WORKER.exists():
         sys.exit("target/debug/relaybox not found, run `cargo build` first")
-    with ThreadPoolExecutor(len(SCENARIOS)) as pool:
-        errors = [error for error in pool.map(run, SCENARIOS) if error]
+    with ThreadPoolExecutor(len(scenarios)) as pool:
+        errors = [error for error in pool.map(run, scenarios) if error]
     for error in errors:
         print(error, file=sys.stderr)
     sys.exit(bool(errors))
 
 
 if __name__ == "__main__":
-    main()
+    main(SCENARIOS)

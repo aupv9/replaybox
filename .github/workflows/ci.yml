@@ -42,4 +42,5 @@ jobs:
       - run: make lint
       - run: make unit
       - run: make smoke
+      - run: make consumer
       - run: make clients
