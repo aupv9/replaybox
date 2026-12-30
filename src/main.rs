@@ -1,13 +1,17 @@
 use std::{env, process, sync::Arc, thread, time::Duration};
 
-use postgres::{Config, NoTls};
+use postgres::{Client, Config, NoTls};
 use relaybox::{
     Outcome, Sink,
     metrics::{self, WorkerMetrics},
-    tick,
+    operator, tick,
 };
 use uuid::Uuid;
 
+const USAGE: &str = "usage: relaybox                 run the worker
+       relaybox collector       serve backlog metrics
+       relaybox dead            list dead events
+       relaybox replay <event-id> --reason <text> --ticket <text>";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const COLLECTOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -153,11 +157,38 @@ fn collector() {
     });
 }
 
+/// Run one operator command with the operator's own database login.
+fn operate<T>(command: impl FnOnce(&mut Client) -> Result<T, postgres::Error>) -> T {
+    database_config()
+        .connect(NoTls)
+        .and_then(|mut db| command(&mut db))
+        .unwrap_or_else(|error| {
+            eprintln!("{}", describe(&error));
+            process::exit(1)
+        })
+}
+
+fn dead() {
+    println!("id\tkey\ttype\tfailures\tcreated_at");
+    for line in operate(operator::dead_events) {
+        println!("{line}");
+    }
+}
+
+fn replay(id: &str, reason: &str, ticket: &str) {
+    let id = Uuid::parse_str(id).unwrap_or_else(|_| fail("event id must be a UUID"));
+    operate(|db| operator::replay(db, id, reason, ticket));
+    println!("event {id}: ready for delivery");
+}
+
 fn main() {
     let arguments: Vec<_> = env::args().skip(1).collect();
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => worker(),
         ["collector"] => collector(),
-        _ => fail("usage: relaybox [collector]"),
+        ["dead"] => dead(),
+        ["replay", id, "--reason", reason, "--ticket", ticket]
+        | ["replay", id, "--ticket", ticket, "--reason", reason] => replay(id, reason, ticket),
+        _ => fail(USAGE),
     }
 }

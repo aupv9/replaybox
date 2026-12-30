@@ -6,6 +6,7 @@ use uuid::Uuid;
 use metrics::WorkerMetrics;
 
 pub mod metrics;
+pub mod operator;
 
 const CLAIM: &str = include_str!("../sql/claim.sql");
 const FINISH: &str = include_str!("../sql/finish.sql");

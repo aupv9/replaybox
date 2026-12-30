@@ -12,9 +12,11 @@ thuật trong mã và schema là `relaybox`.
 | Đường dẫn | Nội dung |
 |---|---|
 | `sql/001.sql` | Schema: bảng `relaybox.event` và hàm `relaybox.enqueue` |
+| `sql/002.sql` | Replay có audit: hàm `relaybox.replay`, bảng `replay_audit`, view `dead_event` |
 | `sql/claim.sql`, `sql/finish.sql` | Claim event theo lease, lưu kết quả có điều kiện |
 | `src/lib.rs` | Core: một tick, trait `Sink`, chính sách retry |
 | `src/metrics.rs`, `sql/backlog.sql` | Metric của worker và collector đọc backlog |
+| `src/operator.rs` | Lệnh `dead` và `replay` cho người vận hành |
 | `src/main.rs` | Runtime: kết nối DB, polling, HTTP, reconnect |
 | `monitoring/` | Luật cảnh báo Prometheus và bài thử |
 | `adapters/` | Hàm enqueue cho Java (JDBC), Go (`database/sql`), Python (psycopg 3), Node (`pg`) |
@@ -22,6 +24,7 @@ thuật trong mã và schema là `relaybox`.
 | `examples/consumer/` | Handler mẫu có inbox chống trùng (Python) |
 | `tests/consumer.py` | Handler mẫu khi mất ACK, worker bị kill và request trùng |
 | `tests/metrics.py` | Metric đúng, log và metric không lộ dữ liệu event |
+| `tests/replay.py` | Replay: phân quyền, audit nguyên tử, thao tác đồng thời |
 | `tests/clients/` | Cùng kịch bản commit, rollback, payload lỗi qua cả bốn adapter |
 
 ## Bắt đầu
@@ -150,8 +153,47 @@ nhưng không có payload, token hay chuỗi kết nối.
 `monitoring/alerts.yml` có ba cảnh báo: có event `dead` (ngay lập tức), event chờ quá 60 giây kéo
 dài 5 phút, và mất metric của collector trong 5 phút.
 
+## Replay event dead
+
+Database đã có `001.sql` từ trước thì chạy thêm `002.sql` bằng role migration:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/002.sql
+```
+
+Migration tạo role `relaybox_replay_owner` (không đăng nhập được) để hàm replay chạy với quyền tối
+thiểu, nên role migration cần là superuser hoặc có `CREATEROLE`. Role này dùng chung cho cả cluster:
+nếu một outbox khác đã tạo nó, role migration không phải superuser cần được cấp trước
+`GRANT relaybox_replay_owner TO <role migration> WITH ADMIN OPTION`.
+
+Mặc định không ai được replay. Cấp quyền cho **từng tài khoản cá nhân**, vì audit ghi lại tên đăng
+nhập database. Dùng chung tài khoản thì không truy được người thao tác.
+
+```sql
+GRANT USAGE ON SCHEMA relaybox TO alice;
+GRANT SELECT ON relaybox.dead_event TO alice;
+GRANT EXECUTE ON FUNCTION relaybox.replay TO alice;
+```
+
+Các quyền này không cho xem payload, sửa event trực tiếp hoặc sửa audit. Quy trình:
+
+1. Tìm event bằng `relaybox dead` (50 event cũ nhất).
+2. Kiểm tra tác động tại đích. Nếu đích không còn lịch sử chống trùng cho ID này, chủ nghiệp vụ phải
+   đối soát trước.
+3. Khắc phục nguyên nhân, rồi replay từng event:
+
+```bash
+relaybox replay <event-id> --reason "handler đã sửa" --ticket OPS-123
+```
+
+4. Xác nhận event chuyển sang `done` và key tiếp tục tiến.
+
+Replay giữ nguyên `id`, `seq` và payload, đặt lại số lỗi về 0 và cho giao ngay. Hai người cùng replay
+một event thì chỉ một người thành công. Audit không ghi được thì event vẫn `dead`. Lịch sử nằm trong
+`relaybox.replay_audit`.
+
 ## Chưa có
 
-Các mục P0 trước pilot chưa được triển khai: công cụ replay có audit (R07), phân quyền DB,
-TLS, giới hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
+Các mục P0 trước pilot chưa được triển khai: phân quyền DB cho producer và worker, TLS, giới
+hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
 thuộc P1.

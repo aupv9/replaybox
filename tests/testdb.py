@@ -14,14 +14,16 @@ ADMIN_URL = os.environ.get(
 
 
 @contextmanager
-def temporary_database(schema=ROOT / "sql/001.sql"):
+def temporary_database(*schema):
+    schema = schema or (ROOT / "sql/001.sql", ROOT / "sql/002.sql")
     name = f"relaybox_test_{uuid.uuid4().hex}"
     with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
         try:
             url = urlsplit(ADMIN_URL)._replace(path=f"/{name}").geturl()
             with psycopg.connect(url, autocommit=True) as db:
-                db.execute(schema.read_text())
+                for path in schema:
+                    db.execute(path.read_text())
             yield url
         finally:
             admin.execute(sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name)))
