@@ -1,9 +1,3 @@
-"""Smoke test cho schema và worker. Cần `cargo build` trước.
-
-Các kịch bản chạy song song, mỗi kịch bản có database, handler và worker riêng.
-Hạn lease và hạn retry được tua nhanh bằng cách sửa available_at.
-"""
-
 import json
 import os
 import subprocess
@@ -35,7 +29,6 @@ def add(db, key, payload=None):
 
 
 def claim(db):
-    """Trả về (id, token) hoặc None."""
     row = db.execute(CLAIM).fetchone()
     return row and (row[0], row[1])
 
@@ -46,7 +39,6 @@ def finish(db, event_id, token, state="done"):
 
 
 def event(db, event_id):
-    """Trả về (state, failures)."""
     return db.execute(
         "SELECT state, failures FROM relaybox.event WHERE id = %s", (event_id,)
     ).fetchone()
@@ -65,8 +57,6 @@ def wait_for(condition, what, timeout=20):
 
 
 class Handler:
-    """Handler giả lập. `respond(event_id, attempt)` trả về HTTP status."""
-
     def __init__(self, respond=lambda event_id, attempt: 204):
         self.requests = []
         lock = threading.Lock()
@@ -87,10 +77,9 @@ class Handler:
                         self.send_header("Content-Length", "0")
                     self.end_headers()
                 except OSError:
-                    pass  # Worker đã timeout hoặc bị kill.
+                    pass
 
             def do_GET(self):
-                # Chỉ xảy ra nếu worker follow redirect.
                 requests.append((self.path, {}, {"id": "unexpected GET"}))
                 self.send_error(404)
 
@@ -252,7 +241,7 @@ def retry_keeps_id_and_blocks_only_its_key(url):
 def redirect_and_timeout_are_failures(url):
     def respond(event_id, attempt):
         if attempt == 2:
-            time.sleep(6)  # Dài hơn HTTP timeout 5 s của worker.
+            time.sleep(6)
         return 302 if attempt == 1 else 204
 
     with connect(url) as db, Handler(respond) as handler:
@@ -284,7 +273,7 @@ def sixth_failure_is_dead_and_blocks_key(url):
             wait_for(lambda: event(db, ids["a1"]) == ("dead", 6), "dead")
             b = add(db, "B")
             wait_for(lambda: event(db, b)[0] == "done", "independent key")
-            time.sleep(0.5)  # Vài chu kỳ poll: không event nào của key A được giao thêm.
+            time.sleep(0.5)
         assert handler.ids() == [ids["a1"]] * 6 + [b]
         assert event(db, a2) == ("ready", 0)
 

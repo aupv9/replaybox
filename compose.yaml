@@ -1,4 +1,3 @@
-# PostgreSQL cho phát triển cục bộ. Chỉ lắng nghe loopback, mật khẩu chỉ dùng cho dev.
 services:
   postgres:
     image: postgres:16
@@ -9,7 +8,6 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      # -h 127.0.0.1: chỉ báo sẵn sàng sau khi giai đoạn khởi tạo (chỉ có socket) đã xong.
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 1s
       timeout: 3s

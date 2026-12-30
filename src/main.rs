@@ -1,5 +1,3 @@
-//! Sidecar: poll PostgreSQL và POST từng event tới handler trên loopback.
-
 use std::{env, process, thread, time::Duration};
 
 use postgres::{Config, NoTls};
@@ -19,13 +17,10 @@ impl HttpSink {
     fn new(port: u16) -> Self {
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(HTTP_TIMEOUT))
-            // Không follow redirect: 3xx là một lần giao thất bại.
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
-            // Đích luôn là loopback, bỏ qua HTTP_PROXY của môi trường.
             .proxy(None)
-            // Không giữ kết nối: tránh tính lỗi chỉ vì handler đã đóng keep-alive.
             .max_idle_connections(0)
             .build()
             .into();
@@ -58,7 +53,6 @@ impl Sink for HttpSink {
     }
 }
 
-/// Chạy đến khi có lỗi DB.
 fn run(config: &Config, sink: &mut HttpSink) -> Result<(), postgres::Error> {
     let mut db = config.connect(NoTls)?;
     eprintln!("connected to database");
@@ -79,7 +73,6 @@ fn fail(message: &str) -> ! {
 }
 
 fn main() {
-    // Không in giá trị của DATABASE_URL vì có thể chứa mật khẩu.
     let config: Config = match env::var("DATABASE_URL").map(|url| url.parse()) {
         Ok(Ok(config)) => config,
         Ok(Err(_)) => fail("DATABASE_URL is not a valid PostgreSQL connection string"),

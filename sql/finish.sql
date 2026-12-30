@@ -1,5 +1,3 @@
--- Lưu kết quả một lần giao. Ảnh hưởng 0 dòng nghĩa là đã mất lease.
--- $1 id, $2 token, $3 trạng thái mới (done | ready | dead), $4 số giây chờ khi ready.
 UPDATE relaybox.event
 SET state = $3::text,
     token = NULL,

@@ -3,38 +3,38 @@ PYTHON := .venv/bin/python
 
 .PHONY: help db-up db-down migrate build run lint unit smoke clients test
 
-help: ## Liệt kê các lệnh
+help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
 
-db-up: ## Chạy PostgreSQL 16 cục bộ và chờ sẵn sàng
+db-up: ## Start local PostgreSQL 16 and wait until ready
 	docker compose up -d --wait
 
-db-down: ## Dừng PostgreSQL, giữ lại dữ liệu
+db-down: ## Stop PostgreSQL, keep its data
 	docker compose down
 
-migrate: ## Tạo schema relaybox trong DATABASE_URL (chỉ chạy một lần)
+migrate: ## Create the relaybox schema in DATABASE_URL (run once)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f sql/001.sql
 
 build: ## Build worker (debug)
 	cargo build --locked
 
-run: build ## Chạy worker, cần handler tại HANDLER_PORT (mặc định 8080)
+run: build ## Run the worker, needs a handler on HANDLER_PORT (default 8080)
 	@DATABASE_URL="$(DATABASE_URL)" target/debug/relaybox
 
-lint: ## Kiểm tra format và clippy
+lint: ## Check formatting and clippy
 	cargo fmt --check
 	cargo clippy --locked --all-targets -- -D warnings
 
-unit: ## Unit test Rust
+unit: ## Run Rust unit tests
 	cargo test --locked
 
-smoke: build .venv/.installed ## Smoke test worker với PostgreSQL thật
+smoke: build .venv/.installed ## Smoke test the worker against real PostgreSQL
 	$(PYTHON) tests/smoke.py
 
-clients: .venv/.installed ## Test commit/rollback của bốn adapter
+clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke clients ## Chạy mọi test
+test: unit smoke clients ## Run all tests
 
 .venv/.installed: tests/requirements.txt adapters/python/pyproject.toml
 	python3 -m venv .venv

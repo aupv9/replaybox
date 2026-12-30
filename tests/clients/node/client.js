@@ -23,7 +23,7 @@ await client.query("ROLLBACK");
 await client.query("BEGIN");
 let rejected = false;
 try {
-  await write("node-invalid", { value: 1n }); // BigInt không serialize được.
+  await write("node-invalid", { value: 1n });
 } catch (error) {
   if (!(error instanceof TypeError)) throw error;
   rejected = true;

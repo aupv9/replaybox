@@ -1,4 +1,3 @@
-// Package relaybox ghi event vào outbox trong transaction database/sql của caller.
 package relaybox
 
 import (
@@ -8,9 +7,6 @@ import (
 	"fmt"
 )
 
-// Enqueue ghi một event trên tx, không tự commit, và trả về UUID của event.
-// payload được serialize bằng encoding/json; dùng json.RawMessage nếu đã có sẵn JSON.
-// Nếu Enqueue lỗi, caller phải rollback toàn transaction.
 func Enqueue(ctx context.Context, tx *sql.Tx, key, kind string, payload any) (string, error) {
 	body, err := json.Marshal(payload)
 	if err != nil {

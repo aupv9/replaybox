@@ -1,15 +1,3 @@
-"""R01: chạy cùng một kịch bản transaction qua cả bốn adapter.
-
-Mỗi client nhận DATABASE_URL và PAYLOAD (JSON), rồi thực hiện ba transaction, mỗi
-transaction ghi một dòng `business` và enqueue một event có key trùng với tên dòng:
-
-  <lang>-commit    commit, in UUID của event ra stdout
-  <lang>-rollback  rollback sau khi enqueue thành công
-  <lang>-invalid   payload không hợp lệ, enqueue phải lỗi, rồi rollback
-
-Chỉ `<lang>-commit` được phép để lại dữ liệu.
-"""
-
 import json
 import os
 import subprocess

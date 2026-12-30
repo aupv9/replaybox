@@ -28,7 +28,6 @@ public class Client {
                 Relaybox.enqueue(connection, "java-autocommit", KIND, payload);
                 throw new AssertionError("autoCommit connection was accepted");
             } catch (IllegalStateException expected) {
-                // Đúng hợp đồng.
             }
 
             connection.setAutoCommit(false);

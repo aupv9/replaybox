@@ -1,11 +1,8 @@
--- Claim tối đa một event tới hạn. Chạy trong transaction riêng, commit trước khi gọi mạng.
--- now() (không phải clock_timestamp()) để điều kiện available_at dùng được index.
 WITH candidate AS (
   SELECT e.seq
   FROM relaybox.event e
   WHERE e.state IN ('ready', 'leased')
     AND e.available_at <= now()
-    -- Chặn vượt thứ tự: mọi dòng trước trong cùng stream phải done (dead cũng chặn).
     AND NOT EXISTS (
       SELECT 1
       FROM relaybox.event p
@@ -25,7 +22,6 @@ RETURNING
   e.id,
   e.token,
   e.failures,
-  -- Trả text để số lớn trong payload không bị làm tròn ở worker.
   jsonb_build_object(
     'id', e.id,
     'key', e.stream,

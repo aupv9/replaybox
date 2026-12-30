@@ -15,7 +15,6 @@ import (
 
 const kind = "order.created.v1"
 
-// write chạy một transaction rồi commit hoặc rollback theo tham số.
 func write(db *sql.DB, name string, payload any, commit bool) (string, error) {
 	ctx := context.Background()
 	tx, err := db.BeginTx(ctx, nil)
