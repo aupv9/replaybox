@@ -1,0 +1,7 @@
+/target/
+/.venv/
+node_modules/
+__pycache__/
+*.egg-info/
+/adapters/java/target/
+/tests/clients/java/target/

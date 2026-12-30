@@ -1,0 +1,9 @@
+{
+  "name": "relaybox",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ghi event vào outbox trong transaction pg của caller",
+  "type": "module",
+  "exports": "./index.js",
+  "engines": { "node": ">=20" }
+}

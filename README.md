@@ -1,0 +1,90 @@
+# Replaybox
+
+Transactional outbox trên PostgreSQL. Ứng dụng ghi event trong cùng transaction với dữ liệu
+nghiệp vụ. Một worker Rust chạy sidecar đọc event và POST tới handler trên loopback, giao ít
+nhất một lần và giữ thứ tự theo từng key.
+
+Trạng thái: baseline 0.1.0, **chưa sẵn sàng cho production** (xem [Chưa có](#chưa-có)). Tên kỹ
+thuật trong mã và schema là `relaybox`.
+
+## Cấu trúc
+
+| Đường dẫn | Nội dung |
+|---|---|
+| `sql/001.sql` | Schema: bảng `relaybox.event` và hàm `relaybox.enqueue` |
+| `sql/claim.sql`, `sql/finish.sql` | Claim event theo lease, lưu kết quả có điều kiện |
+| `src/lib.rs` | Core: một tick, trait `Sink`, chính sách retry |
+| `src/main.rs` | Runtime: kết nối DB, polling, HTTP, reconnect |
+| `adapters/` | Hàm enqueue cho Java (JDBC), Go (`database/sql`), Python (psycopg 3), Node (`pg`) |
+| `tests/smoke.py` | Worker thật với PostgreSQL thật |
+| `tests/clients/` | Cùng kịch bản commit, rollback, payload lỗi qua cả bốn adapter |
+
+## Bắt đầu
+
+Cần Rust ≥ 1.85, Python ≥ 3.10 và Docker. Riêng `make clients` cần thêm Node ≥ 20, Go ≥ 1.25,
+JDK ≥ 17 và Maven. `make migrate` cần `psql`.
+
+```bash
+make db-up
+make test
+```
+
+Test tự tạo và xóa database tạm. Mặc định dùng PostgreSQL của `make db-up`; đổi server bằng
+`TEST_DATABASE_URL` (role cần quyền CREATEDB).
+
+Chạy worker với ứng dụng của bạn:
+
+```bash
+make migrate
+make run
+```
+
+Khởi động handler trước worker. Nếu handler chưa lắng nghe, mỗi lần gọi lỗi vẫn tính là một lượt
+thử và event có thể chuyển sang `dead`.
+
+| Biến môi trường | Mặc định | Ý nghĩa |
+|---|---|---|
+| `DATABASE_URL` | bắt buộc | PostgreSQL chứa outbox. Kết nối không dùng TLS |
+| `HANDLER_PORT` | `8080` | Port của handler trên `127.0.0.1` |
+
+## Ghi event
+
+Luôn gọi trên chính connection đang giữ transaction nghiệp vụ. Khi enqueue lỗi, rollback toàn
+transaction. Adapter không tự commit.
+
+```python
+with conn.transaction():
+    conn.execute("INSERT INTO orders ...")
+    enqueue(conn, "order:O81", "order.created.v1", {"orderId": "O81"})
+```
+
+| Runtime | API |
+|---|---|
+| Java | `Relaybox.enqueue(connection, key, kind, json)`, từ chối autoCommit |
+| Go | `relaybox.Enqueue(ctx, tx, key, kind, payload)` |
+| Python | `enqueue(conn, key, kind, payload)` |
+| Node | `await enqueue(client, key, kind, payload)`, không truyền `Pool` |
+
+Nếu một transaction ghi nhiều key, hãy enqueue theo một thứ tự key thống nhất để tránh deadlock.
+
+## Nhận event
+
+Worker gửi `POST /internal/outbox` với header `Idempotency-Key` bằng `id`:
+
+```json
+{"id":"1c45998e-…","key":"order:O81","type":"order.created.v1","sequence":"42","payload":{"orderId":"O81"}}
+```
+
+- Chỉ trả 2xx sau khi đã commit. Mọi phản hồi khác, redirect hoặc timeout 5 s đều là lỗi.
+- Handler phải khử trùng theo `id`: cùng một event có thể tới nhiều lần.
+- `sequence` tăng dần trong một key nhưng có khoảng trống.
+
+Lỗi thứ 1–5 được thử lại sau 1, 2, 4, 8, 16 giây. Lỗi thứ 6 chuyển event sang `dead` và chặn các
+event sau cùng key. Nếu worker chết, worker khác nhận lại event khi lease 30 giây hết hạn.
+
+## Chưa có
+
+Các mục P0 trước pilot chưa được triển khai: consumer mẫu với inbox (R05), metric và cảnh báo
+(R06), công cụ replay có audit (R07), phân quyền DB, TLS, giới hạn payload và dọn dữ liệu (R08),
+kiểm chứng rolling update (R09). Worker cũng chưa dừng êm khi nhận SIGTERM. Kafka sink (R10)
+thuộc P1.

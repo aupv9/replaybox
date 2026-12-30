@@ -1,0 +1,2 @@
+-e ./adapters/python
+psycopg[binary]>=3.2

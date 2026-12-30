@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relaybox"
+version = "0.1.0"
+description = "Ghi event vào outbox trong transaction psycopg 3 của caller"
+requires-python = ">=3.10"
+dependencies = ["psycopg>=3.1"]
+
+[tool.setuptools]
+packages = ["relaybox"]
