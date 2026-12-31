@@ -1,0 +1,6 @@
+# Only what the build needs, so that nothing else can end up in an image.
+*
+!Cargo.toml
+!Cargo.lock
+!src
+!sql

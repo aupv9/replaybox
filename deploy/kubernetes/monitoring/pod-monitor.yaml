@@ -1,0 +1,14 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: relaybox
+  labels:
+    app.kubernetes.io/name: relaybox
+spec:
+  # Collector, standalone workers and every application with a sidecar.
+  selector:
+    matchLabels:
+      relaybox/metrics: "true"
+  podMetricsEndpoints:
+    - port: relaybox
+      interval: 15s

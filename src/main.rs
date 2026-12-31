@@ -2,6 +2,7 @@
 
 use std::{
     env,
+    error::Error,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     process,
@@ -34,7 +35,11 @@ const COLLECTOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 fn describe(error: &postgres::Error) -> String {
     match error.as_db_error() {
         Some(db) => format!("{} (SQLSTATE {})", db.message(), db.code().code()),
-        None => error.to_string(),
+        // Says why there is no connection.
+        None => match error.source() {
+            Some(cause) => format!("{error}: {cause}"),
+            None => error.to_string(),
+        },
     }
 }
 
