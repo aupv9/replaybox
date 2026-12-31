@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, env, error::Error};
 use crate::Sink;
 
 pub mod http;
+pub mod kafka;
 
 const DEFAULT: &str = "default";
 const PREFIX: &str = "DESTINATION_";
@@ -40,6 +41,7 @@ pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
 fn open(url: &str) -> Result<Box<dyn Sink>, Box<dyn Error>> {
     match url.split_once("://").map(|(scheme, _)| scheme) {
         Some("http") => Ok(Box::new(http::HttpSink::new(url)?)),
+        Some("kafka" | "kafkas") => Ok(Box::new(kafka::KafkaSink::new(url)?)),
         _ => Err("unknown kind of destination".into()),
     }
 }
