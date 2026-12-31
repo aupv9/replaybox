@@ -1,0 +1,10 @@
+{
+  "name": "relaybox-handler-test",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "express": "^5.1.0",
+    "pg": "^8.23.1",
+    "relaybox-handler": "file:../../../handlers/node"
+  }
+}

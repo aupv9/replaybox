@@ -1,2 +1,4 @@
 -e ./adapters/python
+-e ./handlers/python
 psycopg[binary]>=3.2
+uvicorn>=0.30

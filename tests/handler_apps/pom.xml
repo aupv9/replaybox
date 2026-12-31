@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Builds the Java libraries together with their test apps, without installing anything. -->
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>relaybox</groupId>
+  <artifactId>relaybox-handler-tests</artifactId>
+  <version>0.1.0</version>
+  <packaging>pom</packaging>
+  <modules>
+    <module>../../handlers/java</module>
+    <module>../../adapters/spring-boot-starter</module>
+    <module>java</module>
+    <module>spring</module>
+  </modules>
+</project>

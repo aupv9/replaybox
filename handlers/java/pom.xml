@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>relaybox</groupId>
+  <artifactId>relaybox-handler</artifactId>
+  <version>0.1.0</version>
+  <description>Nhận event từ outbox, mỗi event chỉ có tác dụng một lần (JDK và JDBC)</description>
+  <properties>
+    <maven.compiler.release>17</maven.compiler.release>
+    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+  </properties>
+  <build>
+    <resources>
+      <resource>
+        <directory>${project.basedir}/..</directory>
+        <includes>
+          <include>inbox.sql</include>
+        </includes>
+        <targetPath>relaybox</targetPath>
+      </resource>
+    </resources>
+  </build>
+</project>

@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tls alerts audit clients test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tls alerts audit clients handlers test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -59,7 +59,9 @@ tls: build .venv/.installed ## Test verified TLS to PostgreSQL (needs Docker and
 audit: ## Check locked dependencies for known vulnerabilities (needs Docker and network)
 	docker run --rm -v "$(CURDIR):/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source \
 		--lockfile /src/Cargo.lock --lockfile /src/tests/clients/go/go.mod \
-		--lockfile /src/tests/clients/node/package-lock.json
+		--lockfile /src/tests/clients/node/package-lock.json \
+		--lockfile /src/tests/handler_apps/go/go.mod \
+		--lockfile /src/tests/handler_apps/node/package-lock.json
 
 alerts: ## Test the Prometheus alert rules (needs Docker)
 	docker run --rm -v "$(CURDIR)/monitoring:/monitoring:ro" --entrypoint promtool \
@@ -68,13 +70,16 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay resilience access features tls alerts clients ## Run all tests
+handlers: build .venv/.installed ## Test the handler libraries and the Spring Boot starter
+	$(PYTHON) tests/handlers.py
+
+test: unit smoke consumer metrics replay resilience access features tls alerts clients handlers ## Run all tests
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
-	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f examples/consumer/schema.sql
+	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f handlers/inbox.sql -f examples/consumer/schema.sql
 	@DATABASE_URL="$(DATABASE_URL)" $(PYTHON) examples/consumer/app.py
 
-.venv/.installed: tests/requirements.txt adapters/python/pyproject.toml
+.venv/.installed: tests/requirements.txt adapters/python/pyproject.toml handlers/python/pyproject.toml
 	python3 -m venv .venv
 	.venv/bin/pip install -q -r tests/requirements.txt
 	@touch $@

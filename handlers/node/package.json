@@ -1,0 +1,9 @@
+{
+  "name": "relaybox-handler",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Nhận event từ outbox, mỗi event chỉ có tác dụng một lần (Express và node:http)",
+  "type": "module",
+  "exports": "./index.js",
+  "engines": { "node": ">=20" }
+}

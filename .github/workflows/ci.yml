@@ -60,3 +60,4 @@ jobs:
       - run: make tls
       - run: make alerts
       - run: make clients
+      - run: make handlers
