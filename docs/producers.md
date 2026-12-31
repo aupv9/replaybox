@@ -1,4 +1,4 @@
-## Ghi event
+# Ghi event
 
 Luôn gọi trên chính connection đang giữ transaction nghiệp vụ. Khi enqueue lỗi, rollback toàn
 transaction. Adapter không tự commit.
@@ -29,7 +29,7 @@ with conn.transaction():
   theo một thứ tự thống nhất nên hai lời gọi song song không deadlock. Khi tự gọi `enqueue` cho nhiều key
   trong một transaction, hãy giữ một thứ tự key thống nhất.
 
-### Khi quên mở transaction
+## Khi quên mở transaction
 
 Event ghi ngoài transaction sẽ tồn tại dù nghiệp vụ thất bại, nên adapter báo lỗi khi biết được:
 
@@ -40,7 +40,7 @@ Event ghi ngoài transaction sẽ tồn tại dù nghiệp vụ thất bại, n�
 | Go | Tham số là `*sql.Tx` nên luôn có transaction |
 | Java | Từ chối connection autoCommit |
 
-### Trace context
+## Trace context
 
 Adapter tự thêm `traceparent` và `tracestate` của span hiện tại, để lượt giao và consumer nối vào cùng
 trace. Nếu bạn tự truyền một trong hai header này thì adapter không thêm gì. `tracestate` dài hơn 512 ký

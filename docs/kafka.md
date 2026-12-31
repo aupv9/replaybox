@@ -1,4 +1,4 @@
-## Giao tới Kafka
+# Giao tới Kafka
 
 Khai báo mỗi destination bằng một URL. Broker chưa chạy thì worker vẫn khởi động được và chờ.
 
@@ -30,7 +30,7 @@ Giá trị được dùng nguyên văn, không giải mã `%`. Mật khẩu khô
 Producer không phải Java thường dùng cách chia partition khác. Với librdkafka (Python, Go, .NET), đặt
 `partitioner=murmur2_random` để khớp.
 
-### Kết quả giao
+## Kết quả giao
 
 Event chỉ hoàn tất sau khi broker xác nhận với `acks=all`. Muốn chịu được mất một broker, đặt
 `min.insync.replicas` từ 2 trở lên cho topic.
@@ -43,7 +43,7 @@ Event chỉ hoàn tất sau khi broker xác nhận với `acks=all`. Muốn ch�
 
 Thiếu replica cũng hiện là `MessageTimedOut`. Khi mất kết nối, `last_error` kèm nguyên nhân gần nhất.
 
-### Trùng và thứ tự
+## Trùng và thứ tự
 
 Mỗi lần giao kéo dài tối đa khoảng 5 giây. Trong thời gian đó client tự gửi lại và broker loại bản trùng. Sau đó
 worker giao lại từ đầu, nên một event có thể xuất hiện nhiều lần với cùng `relaybox-id`.

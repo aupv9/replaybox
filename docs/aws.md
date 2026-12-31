@@ -1,4 +1,4 @@
-## Giao tới Amazon SNS và SQS
+# Giao tới Amazon SNS và SQS
 
 ```bash
 DESTINATION_ORDERS='sns://arn:aws:sns:ap-southeast-1:123456789012:orders.fifo'

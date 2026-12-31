@@ -1,4 +1,4 @@
-## Tracing
+# Tracing
 
 Worker gửi một span OpenTelemetry cho mỗi lượt giao. Tính năng tắt cho tới khi đặt endpoint:
 
@@ -17,7 +17,7 @@ POST /orders                     ứng dụng ghi event
    └─ POST /internal/outbox
 ```
 
-### Consumer nhận được gì
+## Consumer nhận được gì
 
 - Header của request hoặc message có `traceparent` là span của **lượt giao này**. Thư viện tracing của
   consumer đọc header này như bình thường.
@@ -26,7 +26,7 @@ POST /orders                     ứng dụng ghi event
   của nó vẫn thuộc đúng trace nhưng nằm ngay dưới producer.
 - Khi tracing tắt, `traceparent` gốc được chuyển nguyên vẹn.
 
-### Biến môi trường
+## Biến môi trường
 
 | Biến | Ý nghĩa |
 |---|---|
@@ -48,7 +48,7 @@ proxy HTTP. Cấu hình sai thì worker ghi `tracing is off: …` vào log và v
 Trace không được lấy mẫu (cờ `sampled` tắt) thì không gửi span, nhưng consumer vẫn nhận `traceparent`
 với cờ tắt.
 
-### Nội dung của span
+## Nội dung của span
 
 | Thuộc tính | Giá trị |
 |---|---|

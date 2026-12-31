@@ -79,12 +79,3 @@ Không có `@OutboxHandler` nào thì port không mở. Khi ứng dụng dừng,
 
 Khi ứng dụng có nhiều `DataSource`, starter dùng cái được đánh dấu `@Primary`; nếu không có thì không tự
 cấu hình.
-
-## So với Namastack
-
-| | Relaybox | Namastack |
-|---|---|---|
-| Handler chạy lại sau sự cố | Inbox có sẵn, một lần trong database của bạn | Người dùng tự khử trùng |
-| Ngôn ngữ nhận event | Java, Python, Node, Go | JVM |
-| Nhiều handler cho một loại event | Mỗi loại một hàm; dùng `relaybox.subscription` để gửi tới nhiều đích | Mỗi handler một bản ghi |
-| Database | PostgreSQL | Nhiều loại |
