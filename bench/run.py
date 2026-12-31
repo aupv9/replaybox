@@ -1,6 +1,6 @@
 """Load test for the worker, and for Namastack Outbox under the same conditions.
 
-See docs/_benchmark.md for the protocol and how to read the results.
+See docs/benchmark.md for the protocol and how to read the results.
 """
 
 import argparse

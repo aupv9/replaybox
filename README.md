@@ -32,6 +32,8 @@ schema là `relaybox`.
 | [operations.md](docs/operations.md) | Kết nối, phân quyền, metric, replay, dọn dữ liệu |
 | [tracing.md](docs/tracing.md) | OpenTelemetry |
 | [http.md](docs/http.md) | Giao thức HTTP, khi không dùng thư viện |
+| [drills.md](docs/drills.md) | Sổ tay khi database hỏng, khôi phục backup, hết đĩa, PgBouncer |
+| [benchmark.md](docs/benchmark.md) | Đo tải và so sánh với Namastack Outbox |
 
 ## Bắt đầu
 
@@ -104,10 +106,14 @@ bằng `TEST_DATABASE_URL` (role cần quyền CREATEDB). `make clients` và `ma
 | `deploy/kubernetes/`, `examples/compose/` | Manifest mẫu và hệ thống chạy thử |
 | `monitoring/` | Luật cảnh báo Prometheus và bài thử |
 | `examples/consumer/` | Handler mẫu |
+| `bench/`, `drills/` | Đo tải và diễn tập sự cố |
 
 ## Giới hạn
 
 - Chỉ hỗ trợ PostgreSQL.
+- Xả hàng tồn chậm hơn Namastack Outbox đã tinh chỉnh khoảng 4 lần (5.208 so với 20.046 event/giây với 32 luồng),
+  và trễ hơn khi tải thấp (p95 163 so với 22 ms). Xem [benchmark.md](docs/benchmark.md).
+- Mới đo tải bằng bài ngắn trên một máy ảo 4 CPU, chưa có bài chạy dài.
 - Giao ít nhất một lần. Handler không dùng thư viện có inbox phải tự chống trùng theo `id`.
 - SNS và SQS mới được thử với bộ giả lập, chưa thử với AWS thật.
 - Spring Boot 3 không được hỗ trợ.

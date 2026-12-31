@@ -1,4 +1,4 @@
-"""Run failure drills against real containers. See docs/_drills.md."""
+"""Run failure drills against real containers. See docs/drills.md."""
 
 import argparse
 import importlib

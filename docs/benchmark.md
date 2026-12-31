@@ -27,6 +27,9 @@ Mã nguồn worker ở revision `9312afe`, ngày 31/12/2026, trên máy ảo 4 C
 
 Trễ tính từ lúc client gửi `COMMIT` tới lúc handler xử lý xong, đã gồm 10 ms xử lý.
 
+Bảng gốc ghi 1.923 event "never delivered" ở một lượt 8 luồng và 1.114 ở một lượt 64 luồng. Hai lượt đó hết 20 giây của bài xả
+tồn khi còn khoảng 2.100 event đang chờ, nên không được đối soát trọn vẹn. Các lượt khác, và ba lượt đo lại của mỗi bản, đều giao đủ.
+
 - **relaybox chưa ngang Namastack đã tinh chỉnh về tốc độ.** Namastack nhanh hơn khi tải thấp và xả hàng tồn nhanh gấp khoảng 4 lần
   bản 32 luồng, hoặc 1,4 lần khi có rất nhiều key. relaybox đạt mọi mục tiêu của chính nó: p95 dưới 500 ms, p99 dưới 2 giây.
 - relaybox trễ hơn khi tải thấp vì lúc rảnh nó hỏi database mỗi 200 ms, còn Namastack đã tinh chỉnh hỏi mỗi 10 ms. Khi luôn có event
