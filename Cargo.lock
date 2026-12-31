@@ -663,11 +663,13 @@ dependencies = [
 name = "relaybox"
 version = "0.1.0"
 dependencies = [
+ "percent-encoding",
  "postgres",
  "prometheus",
  "rustls",
  "rustls-native-certs",
  "signal-hook",
+ "socket2",
  "tiny_http",
  "tokio-postgres-rustls",
  "ureq",

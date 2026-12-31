@@ -58,5 +58,6 @@ jobs:
       - run: make access
       - run: make features
       - run: make tls
+      - run: make rabbitmq
       - run: make alerts
       - run: make clients
