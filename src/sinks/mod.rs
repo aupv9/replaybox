@@ -6,8 +6,8 @@ use crate::Sink;
 
 pub mod aws;
 pub mod http;
-pub mod rabbitmq;
 pub mod kafka;
+pub mod rabbitmq;
 
 const DEFAULT: &str = "default";
 const PREFIX: &str = "DESTINATION_";

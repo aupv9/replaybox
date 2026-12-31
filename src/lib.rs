@@ -377,6 +377,7 @@ mod tests {
                 payload: String::new(),
                 envelope: String::new(),
             },
+            destination: "default".to_owned(),
             token: id,
             failures: 0,
         };
