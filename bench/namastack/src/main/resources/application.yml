@@ -1,0 +1,14 @@
+# Without a profile everything about the outbox keeps its default.
+spring:
+  main:
+    keep-alive: true
+    web-application-type: none
+logging:
+  level:
+    root: warn
+namastack:
+  outbox:
+    jdbc:
+      schema-initialization:
+        # Four processes starting at once would race, so the harness creates the tables.
+        enabled: false

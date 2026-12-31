@@ -1,0 +1,36 @@
+# What the project recommends for high throughput: its Performance Tuning page and the
+# consumer settings of its own performance test and PostgreSQL benchmark, version 2.1.x.
+spring:
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    hikari:
+      maximum-pool-size: 24
+      minimum-idle: 5
+namastack:
+  outbox:
+    polling:
+      dispatch-mode: continuous
+      batch-size: 1000
+      fixed:
+        interval: 10ms
+    processing:
+      delete-completed-records: true
+      stop-on-first-failure: true
+      executor-concurrency-limit: 2048
+    completion-batching:
+      enabled: true
+    instance:
+      heartbeat-interval: 1s
+      stale-instance-timeout: 10s
+      rebalance-interval: 1s
+    multicaster:
+      enabled: false
+    # Not part of their recommendation: with the default of three retries, an outage of
+    # half a minute leaves records failed for good.
+    retry:
+      policy: fixed
+      max-retries: 100000
+      fixed:
+        delay: 2s

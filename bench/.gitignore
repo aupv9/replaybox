@@ -1,0 +1,4 @@
+/namastack/target/
+/results/*
+!/results/reference*
+__pycache__/
