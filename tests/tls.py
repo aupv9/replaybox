@@ -17,14 +17,14 @@ def openssl(directory, *arguments):
     subprocess.run(["openssl", *arguments], cwd=directory, check=True, capture_output=True)
 
 
-def make_certificates(directory):
+def make_certificates(directory, name=NAME):
     key = ("-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes")
     for ca in ("ca", "other"):
         openssl(
             directory, "req", "-x509", *key, "-keyout", f"{ca}.key", "-out", f"{ca}.pem",
             "-days", "2", "-subj", f"/CN={ca}",
         )  # fmt: skip
-    (directory / "san").write_text(f"subjectAltName=DNS:{NAME}\n")
+    (directory / "san").write_text(f"subjectAltName=DNS:{name}\n")
     openssl(directory, "req", *key, "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=x")
     openssl(
         directory, "x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",

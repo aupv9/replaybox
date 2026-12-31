@@ -57,6 +57,7 @@ jobs:
       - run: make resilience
       - run: make access
       - run: make features
+      - run: make tracing
       - run: make tls
       - run: make alerts
       - run: make clients

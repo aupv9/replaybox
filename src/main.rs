@@ -3,7 +3,7 @@
 use std::{env, path::PathBuf, process, time::Duration};
 
 use postgres::Client;
-use relaybox::{database::Database, metrics, operator, sinks};
+use relaybox::{database::Database, metrics, operator, sinks, tracing};
 use uuid::Uuid;
 
 mod worker;
@@ -59,6 +59,7 @@ fn metrics_server() -> Option<tiny_http::Server> {
 
 fn run_worker() {
     let destinations = sinks::from_env().unwrap_or_else(|error| fail(&error.to_string()));
+    let _flush = tracing::init();
     worker::run(database(), &destinations, metrics_server())
         .unwrap_or_else(|error| fail(&format!("cannot handle signals: {error}")));
 }

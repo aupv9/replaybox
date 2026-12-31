@@ -14,6 +14,7 @@ pub mod metrics;
 pub mod operator;
 pub mod policy;
 pub mod sinks;
+pub mod tracing;
 
 const CLAIM: &str = include_str!("../sql/claim.sql");
 const PARK: &str = include_str!("../sql/park.sql");
@@ -97,6 +98,7 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub struct Claimed {
     pub event: Event,
+    destination: String,
     token: Uuid,
     failures: i32,
 }
@@ -126,6 +128,7 @@ pub fn claim(
                 payload: row.get("payload"),
                 envelope: row.get("envelope"),
             },
+            destination: destination.to_owned(),
             token: row.get("token"),
             failures: row.get("failures"),
         }
@@ -146,7 +149,21 @@ pub fn attempt(
     policy: &Policy,
     metrics: &WorkerMetrics,
 ) -> Outcome {
-    let event = &claimed.event;
+    tracing::traced(
+        &claimed.event,
+        &claimed.destination,
+        claimed.failures,
+        |event| call(event, claimed.failures, sink, policy, metrics),
+    )
+}
+
+fn call(
+    event: &Event,
+    failures: i32,
+    sink: &dyn Sink,
+    policy: &Policy,
+    metrics: &WorkerMetrics,
+) -> Outcome {
     let started = Instant::now();
     let delivery = sink.deliver(event);
     metrics.delivery_took(started.elapsed());
@@ -162,7 +179,7 @@ pub fn attempt(
             (failure, !permanent)
         }
     };
-    if may_retry && let Some(delay) = policy.delay_after(claimed.failures, event.id) {
+    if may_retry && let Some(delay) = policy.delay_after(failures, event.id) {
         return Outcome::Retry(event.id, delay, failure);
     }
     if policy.fallback {
