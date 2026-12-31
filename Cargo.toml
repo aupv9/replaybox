@@ -9,7 +9,10 @@ publish = false
 [dependencies]
 postgres = { version = "0.19.15", features = ["with-uuid-1"] }
 prometheus = { version = "0.14.0", default-features = false }
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+rustls-native-certs = "0.8.5"
 signal-hook = "0.4.7"
 tiny_http = { version = "0.12.2", default-features = false }
+tokio-postgres-rustls = { version = "0.14.0", default-features = false, features = ["aws-lc-rs"] }
 ureq = { version = "3.6.1", default-features = false }
 uuid = "1.26.1"

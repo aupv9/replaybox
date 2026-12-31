@@ -14,11 +14,13 @@ thuật trong mã và schema là `relaybox`.
 | `sql/001.sql` | Schema: bảng `relaybox.event` và hàm `relaybox.enqueue` |
 | `sql/002.sql` | Replay có audit: hàm `relaybox.replay`, bảng `replay_audit`, view `dead_event` |
 | `sql/003.sql`, `sql/park.sql` | Gác event bị chặn sang một bên để claim không phải quét lại |
+| `sql/004.sql`, `sql/005.sql` | Phân quyền, giới hạn payload, dọn event `done`, replay hàng loạt |
 | `sql/session.sql` | Thiết lập và kiểm tra schema mỗi khi worker kết nối |
 | `sql/claim.sql`, `sql/finish.sql` | Claim event theo lease, lưu kết quả có điều kiện |
 | `src/lib.rs` | Core: một tick, trait `Sink`, chính sách retry |
 | `src/metrics.rs`, `sql/backlog.sql` | Metric của worker và collector đọc backlog |
-| `src/operator.rs` | Lệnh `dead` và `replay` cho người vận hành |
+| `src/database.rs` | Kết nối DB qua TLS có xác minh |
+| `src/operator.rs` | Lệnh `dead`, `replay`, `replay-dead` và `purge` cho người vận hành |
 | `src/worker.rs` | Vòng lặp worker: kết nối DB, polling, HTTP, tạm dừng, dừng êm |
 | `src/main.rs` | Dòng lệnh và biến môi trường |
 | `monitoring/` | Luật cảnh báo Prometheus và bài thử |
@@ -29,6 +31,8 @@ thuật trong mã và schema là `relaybox`.
 | `tests/metrics.py` | Metric đúng, log và metric không lộ dữ liệu event |
 | `tests/replay.py` | Replay: phân quyền, audit nguyên tử, thao tác đồng thời |
 | `tests/resilience.py` | Handler ngừng, key bị chặn, SIGTERM, DB treo |
+| `tests/access.py` | Quyền của từng loại tài khoản, giới hạn payload, dọn dữ liệu, replay hàng loạt |
+| `tests/tls.py` | Từ chối server không có TLS hoặc sai chứng chỉ |
 | `tests/clients/` | Cùng kịch bản commit, rollback, payload lỗi qua cả bốn adapter |
 
 ## Bắt đầu
@@ -77,9 +81,52 @@ không tính lượt thử.
 
 | Biến môi trường | Mặc định | Ý nghĩa |
 |---|---|---|
-| `DATABASE_URL` | bắt buộc | PostgreSQL chứa outbox. Kết nối không dùng TLS |
+| `DATABASE_URL` | bắt buộc | PostgreSQL chứa outbox, xem [Kết nối database](#kết-nối-database) |
+| `DATABASE_CA_FILE` | CA của hệ thống | File PEM chứa CA đã ký chứng chỉ của PostgreSQL |
 | `HANDLER_PORT` | `8080` | Port của handler trên `127.0.0.1` |
 | `METRICS_ADDR` | tắt | Địa chỉ phục vụ `/metrics`, ví dụ `127.0.0.1:9090`. Collector bắt buộc phải có |
+
+## Kết nối database
+
+Khi server không nằm trên loopback, worker, collector và các lệnh vận hành luôn dùng TLS và xác minh
+cả CA lẫn tên máy, tương đương `verify-full`. Server không có TLS thì kết nối bị từ chối, không âm
+thầm chuyển sang bản rõ.
+
+| `sslmode` trong `DATABASE_URL` | Kết quả |
+|---|---|
+| không ghi, hoặc `prefer` | TLS có xác minh; riêng loopback và Unix socket dùng bản rõ |
+| `require`, `verify-full` | TLS có xác minh, kể cả với loopback |
+| `disable` | Bản rõ |
+
+Dịch vụ PostgreSQL thuê ngoài thường dùng CA riêng: tải file CA của nhà cung cấp và đặt
+`DATABASE_CA_FILE`. Kết nối của ứng dụng ghi event do driver của ứng dụng quyết định, adapter không
+can thiệp.
+
+## Phân quyền
+
+Mỗi thành phần dùng một tài khoản riêng. Tạo tài khoản rồi cấp quyền bằng role migration:
+
+```sql
+SELECT relaybox.grant_access('orders_app', 'producer');
+SELECT relaybox.grant_access('orders_worker', 'worker');
+```
+
+| Loại | Được làm |
+|---|---|
+| `producer` | Gọi `relaybox.enqueue`. Không đọc hay ghi trực tiếp bảng event |
+| `worker` | Đọc event và cập nhật trạng thái giao. Không sửa payload, không thêm hoặc xóa event |
+| `collector` | Đọc trạng thái và thời điểm tạo |
+| `viewer` | Xem event `dead` (không có payload) và lịch sử replay |
+| `operator` | Như `viewer`, thêm replay |
+| `purger` | Xóa event `done` đã cũ bằng `relaybox.purge_done` |
+
+Một tài khoản có thể nhận nhiều loại. `relaybox.revoke_access(<tài khoản>)` thu hồi các quyền này.
+Trigger chặn việc đưa event ra khỏi `dead` hoặc `done` ngoài hàm replay, kể cả với tài khoản worker.
+Superuser và chủ sở hữu bảng không bị chặn, nên không dùng hai loại này để chạy ứng dụng.
+
+Payload phải là một JSON object, tối đa 256 KiB tính theo dạng văn bản của `jsonb`. Vượt giới hạn thì
+`enqueue` báo lỗi và transaction của ứng dụng phải rollback. Dữ liệu lớn nên để ở nơi khác và chỉ
+gửi tham chiếu.
 
 ## Ghi event
 
@@ -178,8 +225,14 @@ container từ 10 giây trở lên.
 Chạy migration **trước** khi triển khai worker mới. Database đã có `002.sql` thì chạy thêm:
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/003.sql
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/003.sql -f sql/004.sql -f sql/005.sql
 ```
+
+Bỏ qua file đã chạy trước đó. `004.sql` giữ quyền enqueue cho các tài khoản đang có quyền `INSERT`
+trên bảng; sau đó hãy thu hồi quyền `INSERT` cũ và cấp lại bằng `grant_access`. Từ lúc này payload
+không phải object hoặc quá 256 KiB sẽ bị từ chối, nên kiểm tra producer trước. Event cũ không đạt
+giới hạn vẫn được giao. `005.sql` tạo index mà không khóa bảng, vì vậy không được bọc trong
+transaction.
 
 Worker cũ vẫn chạy đúng trên schema mới. Worker mới gặp schema cũ sẽ không nhận event và ghi log yêu
 cầu chạy `003.sql`, rồi tự tiếp tục khi migration xong. Không tự đặt `available_at = 'infinity'` để
@@ -193,18 +246,17 @@ Database đã có `001.sql` từ trước thì chạy thêm `002.sql` bằng rol
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/002.sql
 ```
 
-Migration tạo role `relaybox_replay_owner` (không đăng nhập được) để hàm replay chạy với quyền tối
-thiểu, nên role migration cần là superuser hoặc có `CREATEROLE`. Role này dùng chung cho cả cluster:
-nếu một outbox khác đã tạo nó, role migration không phải superuser cần được cấp trước
+Migration tạo ba role không đăng nhập được là `relaybox_replay_owner`, `relaybox_enqueue_owner` và
+`relaybox_purge_owner` để các hàm chạy với quyền tối thiểu, nên role migration cần là superuser hoặc
+có `CREATEROLE`. Các role này dùng chung cho cả cluster: nếu một outbox khác đã tạo chúng, role
+migration không phải superuser cần được cấp trước từng role bằng
 `GRANT relaybox_replay_owner TO <role migration> WITH ADMIN OPTION`.
 
 Mặc định không ai được replay. Cấp quyền cho **từng tài khoản cá nhân**, vì audit ghi lại tên đăng
 nhập database. Dùng chung tài khoản thì không truy được người thao tác.
 
 ```sql
-GRANT USAGE ON SCHEMA relaybox TO alice;
-GRANT SELECT ON relaybox.dead_event TO alice;
-GRANT EXECUTE ON FUNCTION relaybox.replay TO alice;
+SELECT relaybox.grant_access('alice', 'operator');
 ```
 
 Các quyền này không cho xem payload, sửa event trực tiếp hoặc sửa audit. Quy trình:
@@ -218,14 +270,38 @@ Các quyền này không cho xem payload, sửa event trực tiếp hoặc sửa
 relaybox replay <event-id> --reason "handler đã sửa" --ticket OPS-123
 ```
 
+   Khi một sự cố làm hỏng nhiều event, replay theo lô, cũ nhất trước. `--type` là tùy chọn:
+
+```bash
+relaybox replay-dead --max 100 --type order.created.v1 --reason "handler đã sửa" --ticket OPS-123
+```
+
+   Mỗi event vẫn có một dòng audit riêng. Lỗi giữa chừng thì cả lô không thay đổi. Nên thử với
+   `--max` nhỏ trước.
+
 4. Xác nhận event chuyển sang `done` và key tiếp tục tiến.
 
 Replay giữ nguyên `id`, `seq` và payload, đặt lại số lỗi về 0 và cho giao ngay. Hai người cùng replay
 một event thì chỉ một người thành công. Audit không ghi được thì event vẫn `dead`. Lịch sử nằm trong
 `relaybox.replay_audit`.
 
+## Dọn event đã xong
+
+Event `done` không tự bị xóa. Chạy định kỳ bằng tài khoản `purger`:
+
+```bash
+relaybox purge --older-than-days 30
+```
+
+Lệnh chỉ xóa event `done` quá số ngày đã cho, 1.000 dòng mỗi transaction, nên dừng giữa chừng vẫn an
+toàn. Không có số ngày mặc định vì đó là quyết định nghiệp vụ: event đã xóa thì không còn để đối
+soát. Event `dead` và lịch sử replay không bị xóa.
+
+Bảng `inbox` ở phía handler có thời hạn riêng. Chỉ xóa một dòng khi event đó không thể được giao lại:
+lâu hơn thời gian một event có thể nằm ở `dead` trước khi replay, và lâu hơn tuổi của bản backup cũ
+nhất còn dùng để khôi phục outbox.
+
 ## Chưa có
 
-Các mục P0 trước pilot chưa được triển khai: phân quyền DB cho producer và worker, TLS, giới
-hạn payload và dọn dữ liệu (R08), kiểm chứng rolling update (R09). Kafka sink (R10)
-thuộc P1.
+Các mục còn lại trước pilot: kiểm chứng rolling update giữa hai phiên bản và đóng gói bản phát hành
+(R09), đo tải và diễn tập failover, khôi phục backup. Kafka sink (R10) thuộc P1.

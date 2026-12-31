@@ -55,5 +55,7 @@ jobs:
       - run: make metrics
       - run: make replay
       - run: make resilience
+      - run: make access
+      - run: make tls
       - run: make alerts
       - run: make clients

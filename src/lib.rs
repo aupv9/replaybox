@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use metrics::WorkerMetrics;
 
+pub mod database;
 pub mod metrics;
 pub mod operator;
 

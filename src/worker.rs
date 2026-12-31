@@ -7,9 +7,10 @@ use std::{
     time::Duration,
 };
 
-use postgres::{Config, NoTls};
+use postgres::Config;
 use relaybox::{
     Delivery, HandlerPause, Outcome, Sink,
+    database::Database,
     metrics::{self, WorkerMetrics},
     tick,
 };
@@ -118,7 +119,7 @@ impl Shutdown {
 
 /// Bound how long a dead peer or a stuck query can hold the worker, unless
 /// DATABASE_URL sets its own value.
-fn with_timeouts(mut config: Config) -> Config {
+fn set_timeouts(config: &mut Config) {
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(Duration::from_secs(5));
     }
@@ -131,17 +132,16 @@ fn with_timeouts(mut config: Config) -> Config {
             .keepalives_interval(Duration::from_secs(2))
             .keepalives_retries(3);
     }
-    config
 }
 
 /// Return when shutdown is requested or the database fails.
 fn deliver_events(
-    config: &Config,
+    database: &Database,
     sink: &mut HttpSink,
     metrics: &WorkerMetrics,
     shutdown: &Shutdown,
 ) -> Result<(), postgres::Error> {
-    let mut db = config.connect(NoTls)?;
+    let mut db = database.connect()?;
     db.batch_execute(SESSION)?;
     eprintln!("connected to database");
 
@@ -193,9 +193,9 @@ fn watch_database(metrics: &WorkerMetrics) {
     }
 }
 
-pub fn run(config: Config, port: u16, server: Option<tiny_http::Server>) -> io::Result<()> {
+pub fn run(mut database: Database, port: u16, server: Option<tiny_http::Server>) -> io::Result<()> {
     let shutdown = Shutdown::listen()?;
-    let config = with_timeouts(config);
+    set_timeouts(&mut database.config);
     let metrics = Arc::new(WorkerMetrics::new());
     if let Some(server) = server {
         let metrics = metrics.clone();
@@ -214,7 +214,7 @@ pub fn run(config: Config, port: u16, server: Option<tiny_http::Server>) -> io::
 
     let mut sink = HttpSink::new(port);
     loop {
-        match deliver_events(&config, &mut sink, &metrics, &shutdown) {
+        match deliver_events(&database, &mut sink, &metrics, &shutdown) {
             Ok(()) => return Ok(()),
             Err(error) => {
                 metrics.database_error();

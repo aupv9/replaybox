@@ -7,14 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use postgres::{Config, NoTls};
 use prometheus::{
     Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
     Registry, TextEncoder, core::Collector,
 };
 use tiny_http::{Header, Method, Response, Server};
 
-use crate::Outcome;
+use crate::{Outcome, database::Database};
 
 /// Longer than any gap between database calls in a healthy worker: one delivery
 /// attempt or one pause, 5 seconds each.
@@ -131,8 +130,8 @@ impl Default for WorkerMetrics {
 
 /// Read the shared backlog once. Run a single collector per outbox: every
 /// collector reports the same rows.
-pub fn collect_backlog(config: &Config) -> Result<String, postgres::Error> {
-    let mut db = config.connect(NoTls)?;
+pub fn collect_backlog(database: &Database) -> Result<String, postgres::Error> {
+    let mut db = database.connect()?;
     db.batch_execute("SET statement_timeout = '5s'")?;
     let row = db.query_one(BACKLOG, &[])?;
 

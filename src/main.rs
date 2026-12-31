@@ -1,9 +1,9 @@
 //! Command line: the worker, the backlog collector, and operator commands.
 
-use std::{env, process, time::Duration};
+use std::{env, path::PathBuf, process, time::Duration};
 
-use postgres::{Client, Config, NoTls};
-use relaybox::{metrics, operator};
+use postgres::Client;
+use relaybox::{database::Database, metrics, operator};
 use uuid::Uuid;
 
 mod worker;
@@ -11,7 +11,9 @@ mod worker;
 const USAGE: &str = "usage: relaybox                 run the worker
        relaybox collector       serve backlog metrics
        relaybox dead            list dead events
-       relaybox replay <event-id> --reason <text> --ticket <text>";
+       relaybox replay <event-id> --reason <text> --ticket <text>
+       relaybox replay-dead --max <n> [--type <type>] --reason <text> --ticket <text>
+       relaybox purge --older-than-days <n>";
 const COLLECTOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// PostgreSQL puts whole rows, payload and token included, in the DETAIL of some
@@ -28,13 +30,17 @@ fn fail(message: &str) -> ! {
     process::exit(2);
 }
 
-fn database_config() -> Config {
+fn database() -> Database {
     // The value may contain a password, so it is never printed.
-    match env::var("DATABASE_URL").map(|url| url.parse()) {
-        Ok(Ok(config)) => config,
-        Ok(Err(_)) => fail("DATABASE_URL is not a valid PostgreSQL connection string"),
-        Err(_) => fail("DATABASE_URL is required"),
-    }
+    let url = env::var("DATABASE_URL").unwrap_or_else(|_| fail("DATABASE_URL is required"));
+    // TLS here always verifies the server, which is what libpq calls verify-full.
+    let config = url
+        .replace("sslmode=verify-full", "sslmode=require")
+        .parse()
+        .unwrap_or_else(|_| fail("DATABASE_URL is not a valid PostgreSQL connection string"));
+    let ca_file = env::var_os("DATABASE_CA_FILE").map(PathBuf::from);
+    Database::new(config, ca_file.as_deref())
+        .unwrap_or_else(|error| fail(&format!("cannot set up TLS for the database: {error}")))
 }
 
 fn handler_port() -> u16 {
@@ -63,14 +69,14 @@ fn metrics_server() -> Option<tiny_http::Server> {
 }
 
 fn run_worker() {
-    worker::run(database_config(), handler_port(), metrics_server())
+    worker::run(database(), handler_port(), metrics_server())
         .unwrap_or_else(|error| fail(&format!("cannot handle signals: {error}")));
 }
 
 fn collector() {
-    let mut config = database_config();
-    if config.get_connect_timeout().is_none() {
-        config.connect_timeout(COLLECTOR_CONNECT_TIMEOUT);
+    let mut database = database();
+    if database.config.get_connect_timeout().is_none() {
+        database.config.connect_timeout(COLLECTOR_CONNECT_TIMEOUT);
     }
     // A process without a handler ignores SIGTERM when it is PID 1 in a container.
     let mut signals = signal_hook::iterator::Signals::new([
@@ -86,7 +92,7 @@ fn collector() {
     metrics::serve(
         server,
         || {
-            metrics::collect_backlog(&config)
+            metrics::collect_backlog(&database)
                 .inspect_err(|error| eprintln!("collection failed: {}", describe(error)))
                 .ok()
         },
@@ -96,8 +102,8 @@ fn collector() {
 
 /// Run one operator command with the operator's own database login.
 fn operate<T>(command: impl FnOnce(&mut Client) -> Result<T, postgres::Error>) -> T {
-    database_config()
-        .connect(NoTls)
+    database()
+        .connect()
         .and_then(|mut db| command(&mut db))
         .unwrap_or_else(|error| {
             eprintln!("{}", describe(&error));
@@ -112,10 +118,62 @@ fn dead() {
     }
 }
 
-fn replay(id: &str, reason: &str, ticket: &str) {
+fn replay(id: &str, options: &Options) {
     let id = Uuid::parse_str(id).unwrap_or_else(|_| fail("event id must be a UUID"));
+    let (reason, ticket) = (options.required("--reason"), options.required("--ticket"));
     operate(|db| operator::replay(db, id, reason, ticket));
     println!("event {id}: ready for delivery");
+}
+
+fn replay_dead(options: &Options) {
+    let max = options.positive("--max");
+    let kind = options.get("--type");
+    let (reason, ticket) = (options.required("--reason"), options.required("--ticket"));
+    let replayed = operate(|db| operator::replay_dead(db, max, kind, reason, ticket));
+    for id in &replayed {
+        println!("event {id}: ready for delivery");
+    }
+    eprintln!("{} events replayed", replayed.len());
+}
+
+fn purge(options: &Options) {
+    let days = options.positive("--older-than-days");
+    operate(|db| operator::purge(db, days, |total| eprintln!("{total} events deleted")));
+}
+
+/// `--name value` pairs, each allowed once.
+struct Options<'a>(Vec<(&'a str, &'a str)>);
+
+impl<'a> Options<'a> {
+    fn parse(arguments: &[&'a str], allowed: &[&str]) -> Self {
+        let mut options = Vec::new();
+        for pair in arguments.chunks(2) {
+            match *pair {
+                [name, value]
+                    if allowed.contains(&name) && !options.iter().any(|&(n, _)| n == name) =>
+                {
+                    options.push((name, value));
+                }
+                _ => fail(USAGE),
+            }
+        }
+        Self(options)
+    }
+
+    fn get(&self, name: &str) -> Option<&'a str> {
+        self.0.iter().find(|(n, _)| *n == name).map(|&(_, v)| v)
+    }
+
+    fn required(&self, name: &str) -> &'a str {
+        self.get(name).unwrap_or_else(|| fail(USAGE))
+    }
+
+    fn positive(&self, name: &str) -> i32 {
+        match self.required(name).parse() {
+            Ok(number) if number > 0 => number,
+            _ => fail(&format!("{name} must be a positive whole number")),
+        }
+    }
 }
 
 fn main() {
@@ -124,8 +182,14 @@ fn main() {
         [] => run_worker(),
         ["collector"] => collector(),
         ["dead"] => dead(),
-        ["replay", id, "--reason", reason, "--ticket", ticket]
-        | ["replay", id, "--ticket", ticket, "--reason", reason] => replay(id, reason, ticket),
+        ["replay", id, ref rest @ ..] => {
+            replay(id, &Options::parse(rest, &["--reason", "--ticket"]));
+        }
+        ["replay-dead", ref rest @ ..] => replay_dead(&Options::parse(
+            rest,
+            &["--max", "--type", "--reason", "--ticket"],
+        )),
+        ["purge", ref rest @ ..] => purge(&Options::parse(rest, &["--older-than-days"])),
         _ => fail(USAGE),
     }
 }
