@@ -61,6 +61,7 @@ jobs:
       - run: make tls
       - run: make rabbitmq
       - run: make aws
+      - run: make kafka
       - run: make alerts
       - run: make clients
       - run: make handlers

@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tracing tls rabbitmq aws alerts audit clients handlers test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tracing tls kafka rabbitmq aws alerts audit clients handlers test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -65,6 +65,9 @@ rabbitmq: build .venv/.installed ## Test the RabbitMQ destination (needs Docker 
 aws: build .venv/.installed ## Test the SNS and SQS destinations (needs openssl)
 	$(PYTHON) tests/aws.py
 
+kafka: build .venv/.installed ## Test delivery to a real Kafka broker (needs Docker and openssl)
+	$(PYTHON) tests/kafka_sink.py
+
 audit: ## Check locked dependencies for known vulnerabilities (needs Docker and network)
 	docker run --rm -v "$(CURDIR):/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source \
 		--lockfile /src/Cargo.lock --lockfile /src/tests/clients/go/go.mod \
@@ -79,10 +82,10 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test the same scenario through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay resilience access features tracing tls rabbitmq aws alerts clients handlers ## Run all tests
+test: unit smoke consumer metrics replay resilience access features tracing tls kafka rabbitmq aws alerts clients handlers ## Run all tests
+
 handlers: build .venv/.installed ## Test the handler libraries and the Spring Boot starter
 	$(PYTHON) tests/handlers.py
-
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f handlers/inbox.sql -f examples/consumer/schema.sql
