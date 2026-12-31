@@ -1,15 +1,24 @@
 //! Prometheus metrics. Labels never carry event ids, tokens or streams.
 
-use std::{error::Error, net::SocketAddr, time::Duration};
+use std::{
+    error::Error,
+    net::SocketAddr,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 
 use postgres::{Config, NoTls};
 use prometheus::{
-    Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGaugeVec, Opts, Registry,
-    TextEncoder, core::Collector,
+    Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    Registry, TextEncoder, core::Collector,
 };
 use tiny_http::{Header, Method, Response, Server};
 
 use crate::Outcome;
+
+/// Longer than any gap between database calls in a healthy worker: one delivery
+/// attempt or one pause, 5 seconds each.
+const DATABASE_SILENCE: Duration = Duration::from_secs(10);
 
 const BACKLOG: &str = include_str!("../sql/backlog.sql");
 
@@ -19,6 +28,8 @@ pub struct WorkerMetrics {
     attempts: IntCounterVec,
     reclaims: IntCounter,
     delivery: Histogram,
+    database_healthy: IntGauge,
+    last_response: Mutex<Instant>,
 }
 
 impl WorkerMetrics {
@@ -29,13 +40,21 @@ impl WorkerMetrics {
             IntCounterVec::new(
                 Opts::new(
                     "replaybox_attempts_total",
-                    "Delivery attempts by stored outcome; db_error counts database failures",
+                    "Delivery attempts by stored outcome; unavailable is not counted towards dead, \
+                     db_error counts database failures",
                 ),
                 &["outcome"],
             ),
         );
         // Export zeros so that rate() sees the first increment.
-        for outcome in ["delivered", "retry", "dead", "lost_lease", "db_error"] {
+        for outcome in [
+            "delivered",
+            "retry",
+            "dead",
+            "unavailable",
+            "lost_lease",
+            "db_error",
+        ] {
             attempts.with_label_values(&[outcome]);
         }
         Self {
@@ -54,11 +73,28 @@ impl WorkerMetrics {
                     "Duration of one call to the sink",
                 )),
             ),
+            database_healthy: register(
+                &registry,
+                IntGauge::new(
+                    "replaybox_database_healthy",
+                    "1 if the database answered this worker within the last 10 seconds",
+                ),
+            ),
+            last_response: Mutex::new(Instant::now()),
             registry,
         }
     }
 
+    pub fn database_healthy(&self) -> bool {
+        self.last_response.lock().unwrap().elapsed() < DATABASE_SILENCE
+    }
+
+    pub(crate) fn database_responded(&self) {
+        *self.last_response.lock().unwrap() = Instant::now();
+    }
+
     pub fn render(&self) -> String {
+        self.database_healthy.set(self.database_healthy().into());
         encode(&self.registry)
     }
 
@@ -76,10 +112,11 @@ impl WorkerMetrics {
 
     pub(crate) fn finished(&self, outcome: Outcome) {
         let label = match outcome {
-            Outcome::Idle => return,
+            Outcome::Idle | Outcome::Parked(_) => return,
             Outcome::Delivered(_) => "delivered",
             Outcome::Retry(..) => "retry",
             Outcome::Dead(_) => "dead",
+            Outcome::Unavailable(_) => "unavailable",
             Outcome::LostLease(_) => "lost_lease",
         };
         self.attempts.with_label_values(&[label]).inc();
@@ -142,21 +179,23 @@ pub fn listen(address: SocketAddr) -> Result<Server, Box<dyn Error + Send + Sync
     Server::http(address)
 }
 
-/// Answer `GET /metrics` until the process ends. `None` from `render` becomes a
-/// 503, so that a failed collection is a failed scrape and not a stale value.
-pub fn serve(server: Server, render: impl Fn() -> Option<String>) {
+/// Answer `/metrics` and `/healthz` until the process ends. `None` from `render`
+/// becomes a 503, so that a failed collection is a failed scrape and not a stale value.
+pub fn serve(server: Server, render: impl Fn() -> Option<String>, healthy: impl Fn() -> bool) {
     let content_type: Header = "Content-Type: text/plain; version=0.0.4"
         .parse()
         .expect("header is valid");
     for request in server.incoming_requests() {
-        let response = if request.url() != "/metrics" || *request.method() != Method::Get {
-            Response::from_string("").with_status_code(404)
-        } else if let Some(body) = render() {
-            Response::from_string(body).with_header(content_type.clone())
-        } else {
-            Response::from_string("").with_status_code(503)
+        let (status, body) = match (request.method(), request.url()) {
+            (Method::Get, "/metrics") => render().map_or((503, String::new()), |body| (200, body)),
+            (Method::Get, "/healthz") => (if healthy() { 200 } else { 503 }, String::new()),
+            _ => (404, String::new()),
         };
         // The client may have disconnected; the next scrape is independent.
-        let _ = request.respond(response);
+        let _ = request.respond(
+            Response::from_string(body)
+                .with_status_code(status)
+                .with_header(content_type.clone()),
+        );
     }
 }

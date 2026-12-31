@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay alerts clients test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience alerts audit clients test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -13,7 +13,7 @@ db-down: ## Stop PostgreSQL, keep its data
 	docker compose down
 
 migrate: ## Create the relaybox schema in DATABASE_URL (run once)
-	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f sql/001.sql -f sql/002.sql
+	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q $(patsubst %,-f %,$(sort $(wildcard sql/0*.sql)))
 
 build: ## Build worker (debug)
 	cargo build --locked
@@ -44,6 +44,14 @@ metrics: build .venv/.installed ## Test metrics and log contents
 replay: build .venv/.installed ## Test replay permissions, audit and concurrency
 	$(PYTHON) tests/replay.py
 
+resilience: build .venv/.installed ## Test outages, blocked keys, shutdown and a hung database
+	$(PYTHON) tests/resilience.py
+
+audit: ## Check locked dependencies for known vulnerabilities (needs Docker and network)
+	docker run --rm -v "$(CURDIR):/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source \
+		--lockfile /src/Cargo.lock --lockfile /src/tests/clients/go/go.mod \
+		--lockfile /src/tests/clients/node/package-lock.json
+
 alerts: ## Test the Prometheus alert rules (needs Docker)
 	docker run --rm -v "$(CURDIR)/monitoring:/monitoring:ro" --entrypoint promtool \
 		prom/prometheus:v3.17.0 test rules /monitoring/alerts_test.yml
@@ -51,7 +59,7 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay alerts clients ## Run all tests
+test: unit smoke consumer metrics replay resilience alerts clients ## Run all tests
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f examples/consumer/schema.sql

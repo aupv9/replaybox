@@ -15,7 +15,7 @@ ADMIN_URL = os.environ.get(
 
 @contextmanager
 def temporary_database(*schema):
-    schema = schema or (ROOT / "sql/001.sql", ROOT / "sql/002.sql")
+    schema = schema or sorted(ROOT.glob("sql/0*.sql"))
     name = f"relaybox_test_{uuid.uuid4().hex}"
     with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
         admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))

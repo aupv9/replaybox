@@ -49,6 +49,24 @@ tests:
               summary: "The oldest unfinished event is 1m 30s old"
               description: "Check that workers are running, the handler answers 2xx, and no key is blocked."
 
+  - name: worker without database answer alerts after one minute
+    interval: 1m
+    input_series:
+      - series: replaybox_database_healthy{instance="a"}
+        values: 1 0 0 1
+      - series: replaybox_database_healthy{instance="b"}
+        values: 1x3
+    alert_rule_test:
+      - { eval_time: 1m, alertname: ReplayboxDatabaseNotAnswering, exp_alerts: [] }
+      - eval_time: 2m
+        alertname: ReplayboxDatabaseNotAnswering
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: a }
+            exp_annotations:
+              summary: "A worker gets no answer from its database"
+              description: "Check the database and the network path from a."
+      - { eval_time: 3m, alertname: ReplayboxDatabaseNotAnswering, exp_alerts: [] }
+
   - name: missing collector alerts
     interval: 1m
     input_series: []

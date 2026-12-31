@@ -36,7 +36,9 @@ def claim(db):
 
 def finish(db, event_id, token, state="done"):
     cursor = psycopg.RawCursor(db)
-    return cursor.execute(FINISH, (event_id, token, state, 0.0)).rowcount
+    return cursor.execute(
+        FINISH, (event_id, token, state, 0.0, int(state != "done"))
+    ).rowcount
 
 
 def event(db, event_id):
@@ -58,7 +60,7 @@ def wait_for(condition, what, timeout=20):
 
 
 class Handler:
-    def __init__(self, respond=lambda event_id, attempt: 204):
+    def __init__(self, respond=lambda event_id, attempt: 204, port=0):
         self.requests = []
         lock = threading.Lock()
         requests = self.requests
@@ -87,7 +89,7 @@ class Handler:
             def log_message(self, *args):
                 pass
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), RequestHandler)
+        self.server = ThreadingHTTPServer(("127.0.0.1", port), RequestHandler)
         self.server.daemon_threads = True
         self.port = self.server.server_port
 
@@ -113,9 +115,12 @@ def relaybox(url, *arguments, **env):
                 [WORKER, *arguments], env={**os.environ, "DATABASE_URL": url, **env}, stderr=log
             )
         process.read_log = path.read_text
+        process.expected_exit = None
         try:
             yield process
-            assert process.poll() in (None, -9), f"relaybox exited with {process.returncode}"
+            assert process.poll() in (None, -9, process.expected_exit), (
+                f"relaybox exited with {process.returncode}"
+            )
         except BaseException:
             print("relaybox log:\n" + process.read_log(), file=sys.stderr)
             raise
@@ -218,7 +223,7 @@ def retry_keeps_id_and_blocks_only_its_key(url):
     ids = {}
 
     def respond(event_id, attempt):
-        return 503 if event_id == ids["a1"] and attempt == 1 else 204
+        return 500 if event_id == ids["a1"] and attempt == 1 else 204
 
     with connect(url) as db, Handler(respond) as handler:
         ids["a1"], a2, b = add(db, "A", payload), add(db, "A"), add(db, "B")
@@ -262,7 +267,7 @@ def sixth_failure_is_dead_and_blocks_key(url):
     ids = {}
 
     def respond(event_id, attempt):
-        return 503 if event_id == ids["a1"] else 204
+        return 500 if event_id == ids["a1"] else 204
 
     with connect(url) as db, Handler(respond) as handler:
         ids["a1"], a2 = add(db, "A"), add(db, "A")
@@ -309,6 +314,10 @@ def run(scenario):
 
 
 def main(scenarios):
+    """Run all scenarios, or only those named on the command line."""
+    if names := sys.argv[1:]:
+        scenarios = [scenario for scenario in scenarios if scenario.__name__ in names]
+        assert len(scenarios) == len(names), "unknown scenario"
     if not WORKER.exists():
         sys.exit("target/debug/relaybox not found, run `cargo build` first")
     with ThreadPoolExecutor(len(scenarios)) as pool:

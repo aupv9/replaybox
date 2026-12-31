@@ -77,7 +77,10 @@ class RequestHandler(BaseHTTPRequestHandler):
                 is_new = apply_once(conn, *event)
         except (psycopg.Error, LookupError) as error:
             print(f"event {event[0]}: {type(error).__name__}", file=sys.stderr)
-            return self.reply(503)
+            # 503 pauses the worker and is retried without limit, so it is only for a
+            # database that is down. Anything else may be the fault of this event.
+            unreachable = isinstance(error, psycopg.OperationalError)
+            return self.reply(503 if unreachable else 500)
         print(f"event {event[0]}: {'applied' if is_new else 'duplicate'}", file=sys.stderr)
         self.reply(204)
 

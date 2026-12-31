@@ -1,16 +1,36 @@
-WITH candidate AS (
-  SELECT e.seq, e.state
-  FROM relaybox.event e
-  WHERE e.state IN ('ready', 'leased')
-    AND e.available_at <= now()
-    AND NOT EXISTS (
-      SELECT 1
-      FROM relaybox.event p
-      WHERE p.stream = e.stream AND p.seq < e.seq AND p.state <> 'done'
-    )
-  ORDER BY e.available_at, e.seq
+-- Look at a bounded number of due events, so that a long queue behind one key does
+-- not slow every claim. When all of them are blocked, park.sql clears the way.
+--
+-- The odd-looking conditions leave the planner one sensible index each. With plain
+-- ones it scans the whole queue once a single key holds most of the table.
+WITH candidate AS MATERIALIZED (
+  SELECT locked.seq, locked.state
+  FROM (
+    SELECT e.seq, e.stream
+    FROM relaybox.event e
+    WHERE e.state IN ('ready', 'leased') AND e.available_at <= now()
+    ORDER BY e.available_at, e.seq
+    LIMIT 100
+  ) due
+  -- Runs row by row in the order above and stops at the first event it can lock.
+  CROSS JOIN LATERAL (
+    SELECT e.seq, e.state
+    FROM relaybox.event e
+    WHERE e.seq = due.seq
+      -- Checked again on the locked row, in case another worker was faster.
+      AND e.state IN ('ready', 'leased')
+      AND NOT e.available_at > now()
+    FOR UPDATE SKIP LOCKED
+  ) locked
+  -- The first unfinished event at or after (stream, 0) is the head of the stream.
+  WHERE due.seq = (
+    SELECT p.seq
+    FROM relaybox.event p
+    WHERE p.state <> 'done' AND (p.stream, p.seq) >= (due.stream, 0)
+    ORDER BY p.stream, p.seq
+    LIMIT 1
+  )
   LIMIT 1
-  FOR UPDATE OF e SKIP LOCKED
 )
 UPDATE relaybox.event e
 SET state = 'leased',

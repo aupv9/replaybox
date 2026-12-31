@@ -1,0 +1,22 @@
+-- Run by the worker on every new connection.
+SET statement_timeout = '10s';
+-- park.sql is only safe when each statement sees the latest commits.
+SET default_transaction_isolation = 'read committed';
+-- Every worker query has an index to follow, also before the table is analyzed.
+SET enable_seqscan = off;
+SET enable_bitmapscan = off;
+-- claim.sql looks at a bounded number of events and relies on parking to get past
+-- blocked ones, so without 003.sql one long queue could starve every other key.
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1
+    FROM pg_trigger t
+    WHERE t.tgrelid = 'relaybox.event'::regclass
+      AND t.tgname = 'event_done_unparks_next'
+      AND t.tgenabled <> 'D'
+  ) THEN
+    RAISE EXCEPTION 'schema is older than this worker, apply sql/003.sql first';
+  END IF;
+END
+$$;

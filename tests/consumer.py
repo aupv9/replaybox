@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import uuid4
 
+from psycopg import sql
 from relaybox import enqueue
 from smoke import connect, event, main, make_due, wait_for, worker
 from testdb import ROOT, temporary_database
@@ -163,6 +164,19 @@ def failed_change_is_retried(url):
         assert inbox(target) == [event_id]
 
 
+def unreachable_database_is_not_the_fault_of_the_event(url):
+    with consumer() as (target, port):
+        event_id = str(uuid4())
+        name = target.info.dbname
+        with connect(url) as admin:
+            admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS false").format(sql.Identifier(name)))
+            assert post(port, envelope(event_id), event_id) == 503
+            admin.execute(sql.SQL("ALTER DATABASE {} ALLOW_CONNECTIONS true").format(sql.Identifier(name)))
+        assert post(port, envelope(event_id, currency="USD"), event_id) == 500
+        assert post(port, envelope(event_id), event_id) == 204
+        assert total(target) == 100
+
+
 def invalid_requests_are_not_acknowledged(url):
     with consumer() as (target, port):
         event_id = str(uuid4())
@@ -182,6 +196,7 @@ if __name__ == "__main__":
             worker_killed_after_consumer_commit_applies_once,
             concurrent_duplicates_apply_once,
             failed_change_is_retried,
+            unreachable_database_is_not_the_fault_of_the_event,
             invalid_requests_are_not_acknowledged,
         ]
     )

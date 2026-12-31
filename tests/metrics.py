@@ -23,13 +23,13 @@ from smoke import (
 ANY_PORT = {"METRICS_ADDR": "127.0.0.1:0"}
 
 
-def scrape(process):
+def scrape(process, path="/metrics"):
     """Return (HTTP status, body)."""
     address = wait_for(
         lambda: re.search(r"metrics on (\S+)\n", process.read_log()), "metrics server"
     )[1]
     try:
-        with urllib.request.urlopen(f"http://{address}/metrics", timeout=10) as response:
+        with urllib.request.urlopen(f"http://{address}{path}", timeout=10) as response:
             return response.status, response.read().decode()
     except urllib.error.HTTPError as error:
         return error.code, error.read().decode()
@@ -46,7 +46,7 @@ def attempts(process):
     values = samples(process)
     return {
         outcome: values[f'replaybox_attempts_total{{outcome="{outcome}"}}']
-        for outcome in ("delivered", "retry", "dead", "lost_lease", "db_error")
+        for outcome in ("delivered", "retry", "dead", "unavailable", "lost_lease", "db_error")
     }
 
 
@@ -95,9 +95,11 @@ def worker_counts_outcomes(url):
         def respond(event_id, attempt):
             if event_id == ids["lost"] and attempt == 1:
                 make_due(handler_db, event_id)
-            return 503 if event_id == ids["dead"] else 204
+            if event_id == ids["busy"] and attempt == 1:
+                return 503
+            return 500 if event_id == ids["dead"] else 204
 
-        ids["dead"], ids["lost"] = add(db, "A"), add(db, "B")
+        ids["dead"], ids["lost"], ids["busy"] = add(db, "A"), add(db, "B"), add(db, "C")
         with Handler(respond) as handler, worker(url, handler.port, **ANY_PORT) as process:
             for failures in range(1, 6):
                 wait_for(lambda: event(db, ids["dead"]) == ("ready", failures), "failure")
@@ -106,12 +108,19 @@ def worker_counts_outcomes(url):
             wait_for(lambda: event(db, ids["lost"])[0] == "done", "redelivery")
             wait_for(
                 lambda: attempts(process)
-                == {"delivered": 1, "retry": 5, "dead": 1, "lost_lease": 1, "db_error": 0},
+                == {
+                    "delivered": 2,
+                    "retry": 5,
+                    "dead": 1,
+                    "unavailable": 1,
+                    "lost_lease": 1,
+                    "db_error": 0,
+                },
                 "attempt counters",
             )
             values = samples(process)
             assert values["replaybox_reclaims_total"] == 1
-            assert values["replaybox_delivery_seconds_count"] == 8
+            assert values["replaybox_delivery_seconds_count"] == 10
             assert values["replaybox_delivery_seconds_sum"] > 0
 
 
