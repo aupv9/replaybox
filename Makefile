@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tls alerts audit clients test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tls alerts migrations rolling audit clients test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -12,8 +12,8 @@ db-up: ## Start local PostgreSQL 16 and wait until ready
 db-down: ## Stop PostgreSQL, keep its data
 	docker compose down
 
-migrate: ## Create the relaybox schema in DATABASE_URL (run once)
-	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q $(patsubst %,-f %,$(sort $(wildcard sql/0*.sql)))
+migrate: build ## Bring the relaybox schema in DATABASE_URL up to date
+	@DATABASE_URL="$(DATABASE_URL)" target/debug/relaybox migrate
 
 build: ## Build worker (debug)
 	cargo build --locked
@@ -56,6 +56,12 @@ features: build .venv/.installed ## Test destinations, policies, delays, headers
 tls: build .venv/.installed ## Test verified TLS to PostgreSQL (needs Docker and openssl)
 	$(PYTHON) tests/tls.py
 
+migrations: build .venv/.installed ## Test relaybox migrate under load, with failures and in parallel
+	$(PYTHON) tests/migrate.py
+
+rolling: build .venv/.installed ## Test upgrade and rollback against PREVIOUS_RELEASE (a git revision)
+	$(PYTHON) tests/rolling.py
+
 audit: ## Check locked dependencies for known vulnerabilities (needs Docker and network)
 	docker run --rm -v "$(CURDIR):/src:ro" ghcr.io/google/osv-scanner:v2.8.1 scan source \
 		--lockfile /src/Cargo.lock --lockfile /src/tests/clients/go/go.mod \
@@ -68,7 +74,7 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay resilience access features tls alerts clients ## Run all tests
+test: unit smoke consumer metrics replay resilience access features tls alerts migrations rolling clients ## Run all tests
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f examples/consumer/schema.sql

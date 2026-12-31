@@ -1,6 +1,8 @@
 -- Least-privilege access, payload limits, purging and bulk replay. Run once with the
 -- migration role, after 003.sql.
 BEGIN;
+-- See 003.sql.
+SET LOCAL lock_timeout = '2s';
 
 -- Make `target` run as a role that owns nothing else, and let the migration role
 -- grant it onward. Needs the same rights as 002.sql.

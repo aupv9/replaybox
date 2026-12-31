@@ -2,7 +2,8 @@
 -- once with the migration role, after 005.sql. Workers of the previous release keep
 -- working as long as no subscription or policy is configured.
 BEGIN;
-SET LOCAL lock_timeout = '5s';
+-- See 003.sql.
+SET LOCAL lock_timeout = '2s';
 
 -- Replacing the functions of 002.sql and 004.sql needs membership in their owners.
 -- hand_over() below takes it back.
@@ -20,6 +21,25 @@ ALTER TABLE relaybox.event
   -- The key as the producer gave it, when stream is not the same.
   ADD COLUMN key         text,
   ADD COLUMN last_error  text;
+
+-- Workers of the previous release know no destinations and would hand every event to
+-- their own handler. session.sql has the setting that tells newer ones apart.
+CREATE FUNCTION relaybox.refuse_old_worker() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'event % is for destination %, this worker is too old for destinations',
+    NEW.id, NEW.destination USING ERRCODE = 'object_not_in_prerequisite_state';
+END
+$$;
+
+CREATE TRIGGER event_destination_guard
+BEFORE UPDATE OF state ON relaybox.event
+FOR EACH ROW WHEN (
+  NEW.state = 'leased'
+  AND NEW.destination <> 'default'
+  AND current_setting('relaybox.destinations', true) IS DISTINCT FROM 'on'
+)
+EXECUTE FUNCTION relaybox.refuse_old_worker();
 
 -- Which destinations get their own copy of an event. A type without a row goes to
 -- 'default'. Applies to events enqueued from now on.

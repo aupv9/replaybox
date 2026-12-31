@@ -1,5 +1,7 @@
 -- Run by the worker on every new connection.
 SET statement_timeout = '10s';
+-- Without this, 006.sql refuses to lease events of any destination but 'default'.
+SET relaybox.destinations = 'on';
 -- park.sql is only safe when each statement sees the latest commits.
 SET default_transaction_isolation = 'read committed';
 -- Every worker query has an index to follow, also before the table is analyzed.

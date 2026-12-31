@@ -1,19 +1,32 @@
-//! Command line: the worker, the backlog collector, and operator commands.
+//! Command line: the worker, the backlog collector, migrations, and operator commands.
 
-use std::{env, path::PathBuf, process, time::Duration};
+use std::{
+    env,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    process,
+    time::Duration,
+};
 
 use postgres::Client;
 use relaybox::{database::Database, metrics, operator, sinks};
 use uuid::Uuid;
 
+mod migrate;
 mod worker;
 
 const USAGE: &str = "usage: relaybox                 run the worker
        relaybox collector       serve backlog metrics
+       relaybox healthcheck     ask the process on METRICS_ADDR whether it is healthy
+       relaybox migrate         bring the database schema up to date
+       relaybox migrate --check exit with 3 if it is not
+       relaybox migrate --print [<version>]
        relaybox dead            list dead events
        relaybox replay <event-id> --reason <text> --ticket <text>
        relaybox replay-dead --max <n> [--type <type>] --reason <text> --ticket <text>
        relaybox purge --older-than-days <n>";
+const PENDING: i32 = 3;
+const HEALTHCHECK_TIMEOUT: Duration = Duration::from_secs(2);
 const COLLECTOR_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// PostgreSQL puts whole rows, payload and token included, in the DETAIL of some
@@ -43,15 +56,17 @@ fn database() -> Database {
         .unwrap_or_else(|error| fail(&format!("cannot set up TLS for the database: {error}")))
 }
 
-fn metrics_server() -> Option<tiny_http::Server> {
-    let address = match env::var("METRICS_ADDR") {
-        Ok(value) => value
-            .parse()
-            .unwrap_or_else(|_| fail("METRICS_ADDR must be an address such as 127.0.0.1:9090")),
+fn metrics_address() -> Option<SocketAddr> {
+    match env::var("METRICS_ADDR") {
+        Ok(value) => value.parse().ok(),
         Err(env::VarError::NotPresent) => return None,
-        Err(_) => fail("METRICS_ADDR must be an address such as 127.0.0.1:9090"),
-    };
-    let server = metrics::listen(address)
+        Err(_) => None,
+    }
+    .or_else(|| fail("METRICS_ADDR must be an address such as 127.0.0.1:9090"))
+}
+
+fn metrics_server() -> Option<tiny_http::Server> {
+    let server = metrics::listen(metrics_address()?)
         .unwrap_or_else(|error| fail(&format!("cannot listen on METRICS_ADDR: {error}")));
     eprintln!("metrics on {}", server.server_addr());
     Some(server)
@@ -63,12 +78,8 @@ fn run_worker() {
         .unwrap_or_else(|error| fail(&format!("cannot handle signals: {error}")));
 }
 
-fn collector() {
-    let mut database = database();
-    if database.config.get_connect_timeout().is_none() {
-        database.config.connect_timeout(COLLECTOR_CONNECT_TIMEOUT);
-    }
-    // A process without a handler ignores SIGTERM when it is PID 1 in a container.
+/// A process without a handler ignores SIGTERM when it is PID 1 in a container.
+fn exit_on_signal(code: i32) {
     let mut signals = signal_hook::iterator::Signals::new([
         signal_hook::consts::SIGTERM,
         signal_hook::consts::SIGINT,
@@ -76,8 +87,16 @@ fn collector() {
     .unwrap_or_else(|error| fail(&format!("cannot handle signals: {error}")));
     std::thread::spawn(move || {
         signals.forever().next();
-        process::exit(0);
+        process::exit(code);
     });
+}
+
+fn collector() {
+    let mut database = database();
+    if database.config.get_connect_timeout().is_none() {
+        database.config.connect_timeout(COLLECTOR_CONNECT_TIMEOUT);
+    }
+    exit_on_signal(0);
     let server = metrics_server().unwrap_or_else(|| fail("METRICS_ADDR is required"));
     metrics::serve(
         server,
@@ -87,6 +106,65 @@ fn collector() {
                 .ok()
         },
         || true,
+    );
+}
+
+/// For container images, which have no curl.
+fn healthcheck() {
+    let mut address = metrics_address().unwrap_or_else(|| fail("METRICS_ADDR is required"));
+    if address.ip().is_unspecified() {
+        address.set_ip(match address {
+            SocketAddr::V4(_) => IpAddr::V4(Ipv4Addr::LOCALHOST),
+            SocketAddr::V6(_) => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        });
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(HEALTHCHECK_TIMEOUT))
+        .proxy(None)
+        .build()
+        .into();
+    if let Err(error) = agent.get(format!("http://{address}/healthz")).call() {
+        eprintln!("not healthy: {error}");
+        process::exit(1);
+    }
+}
+
+fn migrate() {
+    exit_on_signal(1);
+    let mut database = database();
+    worker::set_timeouts(&mut database.config);
+    let result = database
+        .connect()
+        .map_err(migrate::Error::from)
+        .and_then(|mut db| migrate::run(&mut db));
+    if let Err(error) = result {
+        eprintln!("{error}");
+        process::exit(1);
+    }
+}
+
+fn check_migrations() {
+    let status = operate(migrate::status);
+    if let Some(version) = status.newer {
+        println!("the schema is at version {version}, which is newer than this binary");
+    }
+    for &version in &status.pending {
+        println!("{} is pending", migrate::name(version));
+    }
+    if !status.pending.is_empty() {
+        process::exit(PENDING);
+    }
+}
+
+fn print_migrations(version: Option<&str>) {
+    let sql = match version.map(str::parse) {
+        None => migrate::print(None),
+        Some(Ok(version)) => migrate::print(Some(version)),
+        Some(Err(_)) => None,
+    };
+    print!(
+        "{}",
+        sql.unwrap_or_else(|| fail("there is no such migration"))
     );
 }
 
@@ -171,6 +249,11 @@ fn main() {
     match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         [] => run_worker(),
         ["collector"] => collector(),
+        ["healthcheck"] => healthcheck(),
+        ["migrate"] => migrate(),
+        ["migrate", "--check"] => check_migrations(),
+        ["migrate", "--print"] => print_migrations(None),
+        ["migrate", "--print", version] => print_migrations(Some(version)),
         ["dead"] => dead(),
         ["replay", id, ref rest @ ..] => {
             replay(id, &Options::parse(rest, &["--reason", "--ticket"]));

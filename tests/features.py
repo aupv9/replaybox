@@ -153,6 +153,17 @@ def unconfigured_destination_is_left_alone(url):
             wait_for(lambda: event(db, other)[0] == "done", "configured destination")
         assert event(db, waiting) == ("ready", 0) and handler.ids() == [other]
 
+        # A worker for other destinations can leave the default one to the sidecars.
+        default = add(db, "A")
+        with worker(
+            url,
+            handler.port,
+            DESTINATION_DEFAULT="none",
+            DESTINATION_ELSEWHERE=f"http://127.0.0.1:{handler.port}/elsewhere",
+        ):
+            wait_for(lambda: event(db, waiting)[0] == "done", "other destination")
+        assert event(db, default) == ("ready", 0) and handler.ids() == [other, waiting]
+
 
 def policies_decide_about_retries(url):
     with connect(url) as db, Handler(lambda event_id, attempt: 422) as handler:
