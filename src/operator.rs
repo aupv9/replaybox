@@ -6,7 +6,7 @@ use uuid::Uuid;
 /// Return the oldest dead events, one printable line each.
 pub fn dead_events(db: &mut Client) -> Result<Vec<String>, Error> {
     let rows = db.query(
-        "SELECT id, stream, kind, failures, created_at::text
+        "SELECT id, stream, kind, failures, created_at::text, blocks_key, coalesce(last_error, '')
          FROM relaybox.dead_event ORDER BY created_at, id LIMIT 50",
         &[],
     )?;
@@ -14,13 +14,15 @@ pub fn dead_events(db: &mut Client) -> Result<Vec<String>, Error> {
         .iter()
         .map(|row| {
             format!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 row.get::<_, Uuid>(0),
                 // Producers choose these, so keep control characters off the terminal.
                 row.get::<_, &str>(1).escape_debug(),
                 row.get::<_, &str>(2).escape_debug(),
                 row.get::<_, i32>(3),
                 row.get::<_, &str>(4),
+                row.get::<_, bool>(5),
+                row.get::<_, &str>(6).escape_debug(),
             )
         })
         .collect())

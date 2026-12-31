@@ -1,3 +1,4 @@
+-- $1 how many events to claim, $2 the destination.
 -- Look at a bounded number of due events, so that a long queue behind one key does
 -- not slow every claim. When all of them are blocked, park.sql clears the way.
 --
@@ -8,11 +9,13 @@ WITH candidate AS MATERIALIZED (
   FROM (
     SELECT e.seq, e.stream
     FROM relaybox.event e
-    WHERE e.state IN ('ready', 'leased') AND e.available_at <= now()
+    WHERE e.destination = $2::text
+      AND e.state IN ('ready', 'leased')
+      AND e.available_at <= now()
     ORDER BY e.available_at, e.seq
-    LIMIT 100
+    LIMIT greatest(100, 2 * $1::int)
   ) due
-  -- Runs row by row in the order above and stops at the first event it can lock.
+  -- Runs row by row in the order above and stops once it has locked enough events.
   CROSS JOIN LATERAL (
     SELECT e.seq, e.state
     FROM relaybox.event e
@@ -30,7 +33,7 @@ WITH candidate AS MATERIALIZED (
     ORDER BY p.stream, p.seq
     LIMIT 1
   )
-  LIMIT 1
+  LIMIT $1::int
 )
 UPDATE relaybox.event e
 SET state = 'leased',
@@ -43,10 +46,18 @@ RETURNING
   e.token,
   e.failures,
   c.state = 'leased' AS reclaimed,
-  jsonb_build_object(
-    'id', e.id,
-    'key', e.stream,
-    'type', e.kind,
-    'sequence', e.seq::text,
-    'payload', e.payload
+  e.kind,
+  coalesce(e.key, e.stream) AS key,
+  e.seq,
+  e.payload::text AS payload,
+  ARRAY(SELECT h.key FROM jsonb_each_text(e.headers) h ORDER BY h.key) AS header_names,
+  ARRAY(SELECT h.value FROM jsonb_each_text(e.headers) h ORDER BY h.key) AS header_values,
+  (
+    jsonb_build_object(
+      'id', e.id,
+      'key', coalesce(e.key, e.stream),
+      'type', e.kind,
+      'sequence', e.seq::text,
+      'payload', e.payload
+    ) || CASE e.headers WHEN '{}' THEN '{}' ELSE jsonb_build_object('headers', e.headers) END
   )::text AS envelope

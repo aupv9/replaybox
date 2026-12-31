@@ -49,7 +49,9 @@ impl WorkerMetrics {
         for outcome in [
             "delivered",
             "retry",
+            "fallback",
             "dead",
+            "dead_letter",
             "unavailable",
             "lost_lease",
             "db_error",
@@ -109,13 +111,15 @@ impl WorkerMetrics {
         self.delivery.observe(duration.as_secs_f64());
     }
 
-    pub(crate) fn finished(&self, outcome: Outcome) {
+    pub(crate) fn finished(&self, outcome: &Outcome) {
         let label = match outcome {
             Outcome::Idle | Outcome::Parked(_) => return,
             Outcome::Delivered(_) => "delivered",
             Outcome::Retry(..) => "retry",
-            Outcome::Dead(_) => "dead",
-            Outcome::Unavailable(_) => "unavailable",
+            Outcome::FellBack(..) => "fallback",
+            Outcome::Dead(..) => "dead",
+            Outcome::DeadLetter(..) => "dead_letter",
+            Outcome::Unavailable(..) => "unavailable",
             Outcome::LostLease(_) => "lost_lease",
         };
         self.attempts.with_label_values(&[label]).inc();
@@ -154,6 +158,14 @@ pub fn collect_backlog(database: &Database) -> Result<String, postgres::Error> {
         ),
     )
     .set(row.get("oldest_seconds"));
+    register(
+        &registry,
+        IntGauge::new(
+            "replaybox_dead_letters",
+            "Events moved to dead_letter, which do not block their key",
+        ),
+    )
+    .set(row.get("dead_letters"));
     Ok(encode(&registry))
 }
 

@@ -30,7 +30,7 @@ from smoke import (
 from testdb import temporary_database
 
 SESSION = (ROOT / "sql/session.sql").read_text()
-PARK = (ROOT / "sql/park.sql").read_text()
+PARK = (ROOT / "sql/park.sql").read_text().replace("$1::text", "'default'")
 
 
 def stop(process):
@@ -251,10 +251,12 @@ def worker_waits_for_the_migration(url):
         worker(outdated, handler.port) as process,
     ):
         first, second = add(db, "A"), add(db, "A")
-        wait_for(lambda: "apply sql/003.sql first" in process.read_log(), "log line")
-        assert db.execute(PARK).rowcount == 0, "nothing could unpark the event"
+        message = "apply the migrations up to sql/007.sql first"
+        wait_for(lambda: message in process.read_log(), "log line")
         assert event(db, first) == ("ready", 0) and not handler.ids()
-        db.execute(migrations[2].read_text())
+        for migration in migrations[2:]:
+            assert event(db, first) == ("ready", 0) and not handler.ids()
+            db.execute(migration.read_text())
         wait_for(lambda: unfinished(db) == 0, "delivery")
         assert handler.ids() == [first, second]
 

@@ -1,9 +1,10 @@
+-- $1 the destination.
 -- Move due events that wait behind an unfinished one out of claim.sql's way.
 -- See claim.sql for how the head is found. Requires READ COMMITTED. Affects 0 rows when there is nothing left to park.
 WITH due AS MATERIALIZED (
   SELECT e.seq, e.stream
   FROM relaybox.event e
-  WHERE e.state = 'ready' AND e.available_at <= now()
+  WHERE e.destination = $1::text AND e.state = 'ready' AND e.available_at <= now()
   ORDER BY e.available_at, e.seq
   LIMIT 1000
   FOR UPDATE SKIP LOCKED

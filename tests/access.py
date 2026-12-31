@@ -178,7 +178,12 @@ def upgrade_keeps_producers_and_old_events(url):
 
 
 def migration_role_needs_no_superuser(url):
-    owners = ("relaybox_enqueue_owner", "relaybox_replay_owner", "relaybox_purge_owner")
+    owners = (
+        "relaybox_enqueue_owner",
+        "relaybox_replay_owner",
+        "relaybox_purge_owner",
+        "relaybox_dead_letter_owner",
+    )
     with connect(url) as admin, login(url) as (name, migrator_url):
         database = admin.execute("SELECT current_database()").fetchone()[0]
         admin.execute("DROP SCHEMA relaybox CASCADE")
@@ -209,6 +214,9 @@ def migration_role_needs_no_superuser(url):
         ).fetchall()
         assert functions == [
             ("enqueue", "relaybox_enqueue_owner"),
+            ("enqueue", "relaybox_enqueue_owner"),
+            ("enqueue_many", "relaybox_enqueue_owner"),
+            ("move_to_dead_letter", "relaybox_dead_letter_owner"),
             ("purge_done", "relaybox_purge_owner"),
             ("replay", "relaybox_replay_owner"),
             ("replay_dead", "relaybox_replay_owner"),

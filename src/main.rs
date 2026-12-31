@@ -3,7 +3,7 @@
 use std::{env, path::PathBuf, process, time::Duration};
 
 use postgres::Client;
-use relaybox::{database::Database, metrics, operator};
+use relaybox::{database::Database, metrics, operator, sinks};
 use uuid::Uuid;
 
 mod worker;
@@ -43,17 +43,6 @@ fn database() -> Database {
         .unwrap_or_else(|error| fail(&format!("cannot set up TLS for the database: {error}")))
 }
 
-fn handler_port() -> u16 {
-    match env::var("HANDLER_PORT") {
-        Ok(value) => match value.parse() {
-            Ok(port) if port != 0 => port,
-            _ => fail("HANDLER_PORT must be a port number"),
-        },
-        Err(env::VarError::NotPresent) => 8080,
-        Err(_) => fail("HANDLER_PORT must be a port number"),
-    }
-}
-
 fn metrics_server() -> Option<tiny_http::Server> {
     let address = match env::var("METRICS_ADDR") {
         Ok(value) => value
@@ -69,7 +58,8 @@ fn metrics_server() -> Option<tiny_http::Server> {
 }
 
 fn run_worker() {
-    worker::run(database(), handler_port(), metrics_server())
+    let destinations = sinks::from_env().unwrap_or_else(|error| fail(&error.to_string()));
+    worker::run(database(), &destinations, metrics_server())
         .unwrap_or_else(|error| fail(&format!("cannot handle signals: {error}")));
 }
 
@@ -112,7 +102,7 @@ fn operate<T>(command: impl FnOnce(&mut Client) -> Result<T, postgres::Error>) -
 }
 
 fn dead() {
-    println!("id\tkey\ttype\tfailures\tcreated_at");
+    println!("id\tkey\ttype\tfailures\tcreated_at\tblocks_key\tlast_error");
     for line in operate(operator::dead_events) {
         println!("{line}");
     }

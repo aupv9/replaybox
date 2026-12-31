@@ -46,7 +46,16 @@ def attempts(process):
     values = samples(process)
     return {
         outcome: values[f'replaybox_attempts_total{{outcome="{outcome}"}}']
-        for outcome in ("delivered", "retry", "dead", "unavailable", "lost_lease", "db_error")
+        for outcome in (
+            "delivered",
+            "retry",
+            "fallback",
+            "dead",
+            "dead_letter",
+            "unavailable",
+            "lost_lease",
+            "db_error",
+        )
     }
 
 
@@ -56,6 +65,7 @@ def collector_reports_backlog(url):
             'replaybox_events{state="ready"}': ready,
             'replaybox_events{state="leased"}': leased,
             'replaybox_events{state="dead"}': dead,
+            "replaybox_dead_letters": 0,
         }
 
     with connect(url) as db, relaybox(url, "collector", **ANY_PORT) as collector:

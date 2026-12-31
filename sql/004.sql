@@ -9,11 +9,16 @@ LANGUAGE plpgsql AS $$
 DECLARE
   is_superuser boolean := (SELECT rolsuper FROM pg_roles WHERE rolname = current_user);
 BEGIN
-  BEGIN
-    EXECUTE format('CREATE ROLE %I NOLOGIN', new_owner);
-  EXCEPTION WHEN duplicate_object OR unique_violation THEN
-    NULL;
-  END;
+  LOOP
+    BEGIN
+      EXECUTE format('CREATE ROLE %I NOLOGIN', new_owner);
+      EXIT;
+    EXCEPTION
+      WHEN duplicate_object THEN EXIT;
+      -- Another database of the cluster is creating it right now.
+      WHEN unique_violation THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
   EXECUTE format('GRANT USAGE, CREATE ON SCHEMA relaybox TO %I', new_owner);
   IF NOT is_superuser THEN
     EXECUTE format('GRANT %I TO CURRENT_USER', new_owner);

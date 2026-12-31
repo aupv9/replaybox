@@ -16,7 +16,13 @@ from relaybox import enqueue
 from testdb import ROOT, temporary_database
 
 WORKER = ROOT / "target/debug/relaybox"
-CLAIM = (ROOT / "sql/claim.sql").read_text()
+# With fixed parameters, for use without placeholders.
+CLAIM = (
+    (ROOT / "sql/claim.sql")
+    .read_text()
+    .replace("$1::int", "1")
+    .replace("$2::text", "'default'")
+)
 FINISH = (ROOT / "sql/finish.sql").read_text()
 
 
@@ -37,7 +43,7 @@ def claim(db):
 def finish(db, event_id, token, state="done"):
     cursor = psycopg.RawCursor(db)
     return cursor.execute(
-        FINISH, (event_id, token, state, 0.0, int(state != "done"))
+        FINISH, (event_id, token, state, 0.0, int(state != "done"), None)
     ).rowcount
 
 
@@ -64,6 +70,8 @@ class Handler:
         self.requests = []
         lock = threading.Lock()
         requests = self.requests
+        self.responder = respond
+        handler = self
 
         class RequestHandler(BaseHTTPRequestHandler):
             def do_POST(self):
@@ -71,7 +79,7 @@ class Handler:
                 with lock:
                     requests.append((self.path, dict(self.headers.items()), body))
                     attempt = sum(r[2]["id"] == body["id"] for r in requests)
-                status = respond(body["id"], attempt)
+                status = handler.responder(body["id"], attempt)
                 try:
                     self.send_response(status)
                     if 300 <= status < 400:
@@ -92,6 +100,9 @@ class Handler:
         self.server = ThreadingHTTPServer(("127.0.0.1", port), RequestHandler)
         self.server.daemon_threads = True
         self.port = self.server.server_port
+
+    def respond(self, responder):
+        self.responder = responder
 
     def ids(self):
         return [body["id"] for _, _, body in list(self.requests)]

@@ -1,97 +1,35 @@
 //! The sidecar loop: deliver events to the loopback handler until told to stop.
 
 use std::{
+    collections::BTreeMap,
     io, process,
     sync::{Arc, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use postgres::Config;
 use relaybox::{
-    Delivery, HandlerPause, Outcome, Sink,
+    HandlerPause, Outcome,
     database::Database,
     metrics::{self, WorkerMetrics},
+    policy::Policies,
+    sinks::Destinations,
     tick,
 };
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     iterator::Signals,
 };
-use uuid::Uuid;
 
 use crate::describe;
 
 const SESSION: &str = include_str!("../sql/session.sql");
-const HTTP_TIMEOUT: Duration = Duration::from_secs(5);
-const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+const POLICY_REFRESH: Duration = Duration::from_secs(10);
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 const IDLE_POLL: Duration = Duration::from_millis(200);
-/// Below Docker's default grace period of 10 seconds, above HTTP_TIMEOUT.
+/// Below Docker's default grace period of 10 seconds, above the timeout of the sinks.
 const SHUTDOWN_DEADLINE: Duration = Duration::from_secs(8);
-
-struct HttpSink {
-    agent: ureq::Agent,
-    url: String,
-}
-
-impl HttpSink {
-    fn new(port: u16) -> Self {
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(HTTP_TIMEOUT))
-            .timeout_connect(Some(HTTP_CONNECT_TIMEOUT))
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .http_status_as_error(false)
-            .proxy(None)
-            .max_idle_connections(0)
-            .build()
-            .into();
-        Self {
-            agent,
-            url: format!("http://127.0.0.1:{port}/internal/outbox"),
-        }
-    }
-}
-
-impl Sink for HttpSink {
-    fn deliver(&mut self, id: Uuid, envelope: &str) -> Delivery {
-        let response = self
-            .agent
-            .post(&self.url)
-            .header("Content-Type", "application/json")
-            .header("Idempotency-Key", id.to_string())
-            .send(envelope);
-        match response {
-            Ok(response) if response.status().is_success() => Delivery::Accepted,
-            Ok(response) => {
-                eprintln!("event {id}: handler returned {}", response.status());
-                if response.status() == 503 {
-                    Delivery::Unavailable
-                } else {
-                    Delivery::Failed
-                }
-            }
-            Err(error) => {
-                eprintln!("event {id}: {error}");
-                if never_connected(&error) {
-                    Delivery::Unavailable
-                } else {
-                    Delivery::Failed
-                }
-            }
-        }
-    }
-}
-
-/// A connection lost later does count: the event itself may be crashing the handler.
-fn never_connected(error: &ureq::Error) -> bool {
-    match error {
-        ureq::Error::ConnectionFailed | ureq::Error::Timeout(ureq::Timeout::Connect) => true,
-        ureq::Error::Io(error) => error.kind() == io::ErrorKind::ConnectionRefused,
-        _ => false,
-    }
-}
 
 /// Becomes requested on the first SIGTERM or SIGINT.
 struct Shutdown(mpsc::Receiver<()>);
@@ -137,40 +75,85 @@ fn set_timeouts(config: &mut Config) {
 /// Return when shutdown is requested or the database fails.
 fn deliver_events(
     database: &Database,
-    sink: &mut HttpSink,
+    destinations: &Destinations,
     metrics: &WorkerMetrics,
     shutdown: &Shutdown,
 ) -> Result<(), postgres::Error> {
     let mut db = database.connect()?;
     db.batch_execute(SESSION)?;
+    let mut policies = Policies::load(&mut db)?;
+    let mut loaded = Instant::now();
     eprintln!("connected to database");
 
-    let mut pause = HandlerPause::default();
+    let mut pauses: BTreeMap<&str, (HandlerPause, Instant)> = destinations
+        .keys()
+        .map(|name| (name.as_str(), (HandlerPause::default(), Instant::now())))
+        .collect();
     let mut wait = Duration::ZERO;
     while !shutdown.requested_within(wait) {
-        let outcome = tick(&mut db, sink, metrics)?;
-        wait = match outcome {
-            Outcome::Idle => IDLE_POLL,
-            Outcome::Unavailable(id) => pause.after_unavailable(id),
-            _ => Duration::ZERO,
-        };
-        match outcome {
-            Outcome::Idle | Outcome::Parked(_) => continue,
-            Outcome::Delivered(id) => eprintln!("event {id}: delivered"),
-            Outcome::Retry(id, delay) => eprintln!("event {id}: retry in {}s", delay.as_secs()),
-            Outcome::Dead(id) => eprintln!("event {id}: dead, key is blocked until replay"),
-            Outcome::Unavailable(id) => {
-                eprintln!(
-                    "event {id}: handler unavailable, pausing {}s",
-                    wait.as_secs()
-                );
+        if loaded.elapsed() >= POLICY_REFRESH {
+            policies = Policies::load(&mut db)?;
+            loaded = Instant::now();
+        }
+        wait = IDLE_POLL;
+        for (name, sink) in destinations {
+            let (pause, paused_until) = pauses.get_mut(name.as_str()).expect("one per destination");
+            if Instant::now() < *paused_until {
                 continue;
             }
-            Outcome::LostLease(id) => eprintln!("event {id}: lost lease, result discarded"),
+            let outcome = tick(&mut db, name, sink.as_ref(), &policies, metrics)?;
+            if outcome == Outcome::Idle {
+                continue;
+            }
+            wait = Duration::ZERO;
+            match outcome {
+                Outcome::Parked(_) => continue,
+                Outcome::Unavailable(id, _) => {
+                    let duration = pause.after_unavailable(id);
+                    *paused_until = Instant::now() + duration;
+                    log(&outcome);
+                    eprintln!("destination {name}: pausing {}s", duration.as_secs());
+                    continue;
+                }
+                _ => log(&outcome),
+            }
+            pause.reset();
+            if shutdown.requested_within(Duration::ZERO) {
+                return Ok(());
+            }
         }
-        pause.reset();
     }
     Ok(())
+}
+
+fn log(outcome: &Outcome) {
+    match outcome {
+        Outcome::Idle | Outcome::Parked(_) => {}
+        Outcome::Delivered(id) => eprintln!("event {id}: delivered"),
+        Outcome::FellBack(id, failure) => {
+            eprintln!("event {id}: {}; completed by the fallback", failure.reason);
+        }
+        Outcome::Retry(id, delay, failure) => {
+            eprintln!(
+                "event {id}: {}; retry in {:.1}s",
+                failure.reason,
+                delay.as_secs_f64()
+            );
+        }
+        Outcome::Dead(id, failure) => {
+            eprintln!(
+                "event {id}: {}; dead, key is blocked until replay",
+                failure.reason
+            );
+        }
+        Outcome::DeadLetter(id, failure) => {
+            eprintln!("event {id}: {}; moved to dead_letter", failure.reason);
+        }
+        Outcome::Unavailable(id, failure) => {
+            eprintln!("event {id}: {}; destination unavailable", failure.reason);
+        }
+        Outcome::LostLease(id) => eprintln!("event {id}: lost lease, result discarded"),
+    }
 }
 
 /// Report a database that stops answering. The worker itself may be stuck in the call.
@@ -193,7 +176,11 @@ fn watch_database(metrics: &WorkerMetrics) {
     }
 }
 
-pub fn run(mut database: Database, port: u16, server: Option<tiny_http::Server>) -> io::Result<()> {
+pub fn run(
+    mut database: Database,
+    destinations: &Destinations,
+    server: Option<tiny_http::Server>,
+) -> io::Result<()> {
     let shutdown = Shutdown::listen()?;
     set_timeouts(&mut database.config);
     let metrics = Arc::new(WorkerMetrics::new());
@@ -212,9 +199,8 @@ pub fn run(mut database: Database, port: u16, server: Option<tiny_http::Server>)
         move || watch_database(&metrics)
     });
 
-    let mut sink = HttpSink::new(port);
     loop {
-        match deliver_events(&database, &mut sink, &metrics, &shutdown) {
+        match deliver_events(&database, destinations, &metrics, &shutdown) {
             Ok(()) => return Ok(()),
             Err(error) => {
                 metrics.database_error();

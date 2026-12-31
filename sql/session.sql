@@ -15,8 +15,10 @@ BEGIN
     WHERE t.tgrelid = 'relaybox.event'::regclass
       AND t.tgname = 'event_done_unparks_next'
       AND t.tgenabled <> 'D'
+  ) OR NOT EXISTS (
+    SELECT 1 FROM pg_index i WHERE i.indexrelid = to_regclass('relaybox.event_due') AND i.indisvalid
   ) THEN
-    RAISE EXCEPTION 'schema is older than this worker, apply sql/003.sql first';
+    RAISE EXCEPTION 'schema is older than this worker, apply the migrations up to sql/007.sql first';
   END IF;
 END
 $$;

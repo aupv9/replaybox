@@ -1,52 +1,253 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::BTreeMap,
+    time::{Duration, Instant},
+};
 
 use postgres::Client;
 use uuid::Uuid;
 
 use metrics::WorkerMetrics;
+use policy::{Policies, Policy};
 
 pub mod database;
 pub mod metrics;
 pub mod operator;
+pub mod policy;
+pub mod sinks;
 
 const CLAIM: &str = include_str!("../sql/claim.sql");
 const PARK: &str = include_str!("../sql/park.sql");
 const FINISH: &str = include_str!("../sql/finish.sql");
 
-const MAX_FAILURES: i32 = 6;
-
 /// Wait before another worker or this one may try an event whose handler was unavailable.
 const UNAVAILABLE_DELAY: Duration = Duration::from_secs(2);
 const MAX_PAUSE: Duration = Duration::from_secs(5);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One claimed event, as a sink sees it.
+#[derive(Debug, Clone)]
+pub struct Event {
+    pub id: Uuid,
+    pub key: String,
+    pub kind: String,
+    pub sequence: i64,
+    pub headers: BTreeMap<String, String>,
+    /// JSON text of the payload alone.
+    pub payload: String,
+    /// JSON text with all of the above, the body of an HTTP request.
+    pub envelope: String,
+}
+
+/// Why an attempt did not succeed. Stored with the event and logged, so `reason` must
+/// not contain anything from the payload or a credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    pub reason: String,
+    /// The HTTP status, if there was one.
+    pub status: Option<u16>,
+}
+
+impl Failure {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            status: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Delivery {
     /// The destination stored the event durably.
     Accepted,
     /// The attempt failed or its result is unknown. Counts towards dead.
-    Failed,
+    Failed(Failure),
+    /// The destination will never take this event, so there is no point in retrying.
+    Rejected(Failure),
     /// The destination says it cannot take any event now. Does not count.
-    Unavailable,
+    Unavailable(Failure),
 }
 
-pub trait Sink {
-    fn deliver(&mut self, id: Uuid, envelope: &str) -> Delivery;
+/// Must finish well within the lease of 30 seconds, also when `fallback` follows.
+pub trait Sink: Send + Sync {
+    fn deliver(&self, event: &Event) -> Delivery;
+
+    /// Hand over an event that is about to be given up. `Accepted` completes it.
+    fn fallback(&self, _event: &Event, _failure: &Failure) -> Delivery {
+        Delivery::Rejected(Failure::new("destination has no fallback"))
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
     Idle,
     /// Nothing was claimable, but blocked events were moved aside. Try again at once.
     Parked(u64),
     Delivered(Uuid),
-    Retry(Uuid, Duration),
-    Dead(Uuid),
-    Unavailable(Uuid),
+    /// Completed by the fallback after this failure.
+    FellBack(Uuid, Failure),
+    Retry(Uuid, Duration, Failure),
+    Dead(Uuid, Failure),
+    /// Given up like `Dead`, but the key goes on.
+    DeadLetter(Uuid, Failure),
+    Unavailable(Uuid, Failure),
     LostLease(Uuid),
 }
 
-fn retry_delay(failures: i32) -> Option<Duration> {
-    (failures + 1 < MAX_FAILURES).then(|| Duration::from_secs(1 << failures))
+/// An event together with what is needed to store the result.
+#[derive(Debug, Clone)]
+pub struct Claimed {
+    pub event: Event,
+    token: Uuid,
+    failures: i32,
+}
+
+/// Claim up to `limit` events of one destination, each of a different key.
+pub fn claim(
+    db: &mut Client,
+    destination: &str,
+    limit: i32,
+    metrics: &WorkerMetrics,
+) -> Result<Vec<Claimed>, postgres::Error> {
+    let rows = db.query(CLAIM, &[&limit, &destination])?;
+    metrics.database_responded();
+    let claimed = rows.iter().map(|row| {
+        if row.get("reclaimed") {
+            metrics.reclaimed();
+        }
+        let names: Vec<String> = row.get("header_names");
+        let values: Vec<String> = row.get("header_values");
+        Claimed {
+            event: Event {
+                id: row.get("id"),
+                key: row.get("key"),
+                kind: row.get("kind"),
+                sequence: row.get("seq"),
+                headers: names.into_iter().zip(values).collect(),
+                payload: row.get("payload"),
+                envelope: row.get("envelope"),
+            },
+            token: row.get("token"),
+            failures: row.get("failures"),
+        }
+    });
+    Ok(claimed.collect())
+}
+
+/// Move blocked events of one destination aside. Needed when `claim` finds nothing.
+pub fn park(db: &mut Client, destination: &str) -> Result<u64, postgres::Error> {
+    db.execute(PARK, &[&destination])
+}
+
+/// Try to deliver one event, and its fallback if the policy asks for it. The result
+/// still has to be stored with `finish`.
+pub fn attempt(
+    claimed: &Claimed,
+    sink: &dyn Sink,
+    policy: &Policy,
+    metrics: &WorkerMetrics,
+) -> Outcome {
+    let event = &claimed.event;
+    let started = Instant::now();
+    let delivery = sink.deliver(event);
+    metrics.delivery_took(started.elapsed());
+
+    let (failure, may_retry) = match delivery {
+        Delivery::Accepted => return Outcome::Delivered(event.id),
+        Delivery::Unavailable(failure) => return Outcome::Unavailable(event.id, failure),
+        Delivery::Rejected(failure) => (failure, false),
+        Delivery::Failed(failure) => {
+            let permanent = failure
+                .status
+                .is_some_and(|status| policy.permanent_statuses.contains(&status.into()));
+            (failure, !permanent)
+        }
+    };
+    if may_retry && let Some(delay) = policy.delay_after(claimed.failures, event.id) {
+        return Outcome::Retry(event.id, delay, failure);
+    }
+    if policy.fallback {
+        match sink.fallback(event, &failure) {
+            Delivery::Accepted => return Outcome::FellBack(event.id, failure),
+            Delivery::Unavailable(failure) => return Outcome::Unavailable(event.id, failure),
+            Delivery::Failed(_) | Delivery::Rejected(_) => {}
+        }
+    }
+    if policy.dead_letter {
+        Outcome::DeadLetter(event.id, failure)
+    } else {
+        Outcome::Dead(event.id, failure)
+    }
+}
+
+/// Store the result of an attempt, unless the lease was lost in the meantime.
+pub fn finish(
+    db: &mut Client,
+    claimed: &Claimed,
+    outcome: Outcome,
+    metrics: &WorkerMetrics,
+) -> Result<Outcome, postgres::Error> {
+    let id = claimed.event.id;
+    let (state, delay, counted, failure) = match &outcome {
+        Outcome::Delivered(_) => ("done", Duration::ZERO, 0, None),
+        Outcome::FellBack(_, failure) => ("done", Duration::ZERO, 1, Some(failure)),
+        Outcome::Retry(_, delay, failure) => ("ready", *delay, 1, Some(failure)),
+        Outcome::Unavailable(_, failure) => ("ready", UNAVAILABLE_DELAY, 0, Some(failure)),
+        Outcome::Dead(_, failure) => ("dead", Duration::ZERO, 1, Some(failure)),
+        Outcome::DeadLetter(_, failure) => {
+            let moved: bool = db
+                .query_one(
+                    "SELECT relaybox.move_to_dead_letter($1, $2, $3)",
+                    &[&id, &claimed.token, &failure.reason],
+                )?
+                .get(0);
+            return Ok(stored(id, moved, outcome, metrics));
+        }
+        Outcome::Idle | Outcome::Parked(_) | Outcome::LostLease(_) => return Ok(outcome),
+    };
+    let updated = db.execute(
+        FINISH,
+        &[
+            &id,
+            &claimed.token,
+            &state,
+            &delay.as_secs_f64(),
+            &counted,
+            &failure.map(|failure| &failure.reason),
+        ],
+    )?;
+    Ok(stored(id, updated == 1, outcome, metrics))
+}
+
+fn stored(id: Uuid, stored: bool, outcome: Outcome, metrics: &WorkerMetrics) -> Outcome {
+    metrics.database_responded();
+    let outcome = if stored {
+        outcome
+    } else {
+        Outcome::LostLease(id)
+    };
+    metrics.finished(&outcome);
+    outcome
+}
+
+/// Claim, deliver and store one event.
+pub fn tick(
+    db: &mut Client,
+    destination: &str,
+    sink: &dyn Sink,
+    policies: &Policies,
+    metrics: &WorkerMetrics,
+) -> Result<Outcome, postgres::Error> {
+    let Some(claimed) = claim(db, destination, 1, metrics)?.pop() else {
+        let parked = park(db, destination)?;
+        return Ok(if parked == 0 {
+            Outcome::Idle
+        } else {
+            Outcome::Parked(parked)
+        });
+    };
+    let policy = policies.find(destination, &claimed.event.kind);
+    let outcome = attempt(&claimed, sink, &policy, metrics);
+    finish(db, &claimed, outcome, metrics)
 }
 
 /// How long to stop claiming while the handler is unavailable.
@@ -73,69 +274,9 @@ impl HandlerPause {
     }
 }
 
-pub fn tick(
-    db: &mut Client,
-    sink: &mut impl Sink,
-    metrics: &WorkerMetrics,
-) -> Result<Outcome, postgres::Error> {
-    let claimed = db.query_opt(CLAIM, &[])?;
-    metrics.database_responded();
-    let Some(row) = claimed else {
-        let parked = db.execute(PARK, &[])?;
-        return Ok(if parked == 0 {
-            Outcome::Idle
-        } else {
-            Outcome::Parked(parked)
-        });
-    };
-    let id: Uuid = row.get("id");
-    let token: Uuid = row.get("token");
-    let failures: i32 = row.get("failures");
-    let envelope: &str = row.get("envelope");
-
-    if row.get("reclaimed") {
-        metrics.reclaimed();
-    }
-
-    let started = Instant::now();
-    let delivery = sink.deliver(id, envelope);
-    metrics.delivery_took(started.elapsed());
-
-    let (state, delay, counted, outcome) = match (delivery, retry_delay(failures)) {
-        (Delivery::Accepted, _) => ("done", Duration::ZERO, 0, Outcome::Delivered(id)),
-        (Delivery::Unavailable, _) => ("ready", UNAVAILABLE_DELAY, 0, Outcome::Unavailable(id)),
-        (Delivery::Failed, Some(delay)) => ("ready", delay, 1, Outcome::Retry(id, delay)),
-        (Delivery::Failed, None) => ("dead", Duration::ZERO, 1, Outcome::Dead(id)),
-    };
-
-    let updated = db.execute(
-        FINISH,
-        &[&id, &token, &state, &delay.as_secs_f64(), &counted],
-    )?;
-    metrics.database_responded();
-    let outcome = if updated == 1 {
-        outcome
-    } else {
-        Outcome::LostLease(id)
-    };
-    metrics.finished(outcome);
-    Ok(outcome)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn first_five_failures_back_off_exponentially() {
-        let delays: Vec<_> = (0..5).map(|n| retry_delay(n).unwrap().as_secs()).collect();
-        assert_eq!(delays, [1, 2, 4, 8, 16]);
-    }
-
-    #[test]
-    fn sixth_failure_is_final() {
-        assert_eq!(retry_delay(5), None);
-    }
 
     #[test]
     fn pause_grows_with_distinct_unavailable_events() {

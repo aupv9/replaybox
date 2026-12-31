@@ -58,9 +58,15 @@ REVOKE ALL ON FUNCTION relaybox.replay(uuid, text, text) FROM PUBLIC;
 -- whole cluster, so another outbox may already have created it.
 DO $$
 BEGIN
-  CREATE ROLE relaybox_replay_owner NOLOGIN;
-EXCEPTION WHEN duplicate_object OR unique_violation THEN
-  NULL;
+  LOOP
+    BEGIN
+      CREATE ROLE relaybox_replay_owner NOLOGIN;
+      EXIT;
+    EXCEPTION
+      WHEN duplicate_object THEN EXIT;
+      WHEN unique_violation THEN PERFORM pg_sleep(0.05);
+    END;
+  END LOOP;
 END
 $$;
 
