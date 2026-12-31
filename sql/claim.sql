@@ -1,6 +1,7 @@
 -- $1 how many events to claim, $2 the destination.
 -- Look at a bounded number of due events, so that a long queue behind one key does
--- not slow every claim. When all of them are blocked, park.sql clears the way.
+-- not slow every claim. When all of them are blocked, park.sql clears the way. It is
+-- well above $1 because other workers may be claiming the first ones right now.
 --
 -- The odd-looking conditions leave the planner one sensible index each. With plain
 -- ones it scans the whole queue once a single key holds most of the table.
@@ -9,11 +10,11 @@ WITH candidate AS MATERIALIZED (
   FROM (
     SELECT e.seq, e.stream
     FROM relaybox.event e
-    WHERE e.destination = $2::text
+    WHERE e.destination >= $2::text
+      AND (e.destination, e.available_at) <= ($2::text, now())
       AND e.state IN ('ready', 'leased')
-      AND e.available_at <= now()
-    ORDER BY e.available_at, e.seq
-    LIMIT greatest(100, 2 * $1::int)
+    ORDER BY e.destination, e.available_at, e.seq
+    LIMIT 100 + 10 * $1::int
   ) due
   -- Runs row by row in the order above and stops once it has locked enough events.
   CROSS JOIN LATERAL (

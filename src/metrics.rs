@@ -15,8 +15,8 @@ use tiny_http::{Header, Method, Response, Server};
 
 use crate::{Outcome, database::Database};
 
-/// Longer than any gap between database calls in a healthy worker: one delivery
-/// attempt or one pause, 5 seconds each.
+/// Longer than any gap between database calls in a healthy worker, which asks at least
+/// every second.
 const DATABASE_SILENCE: Duration = Duration::from_secs(10);
 
 const BACKLOG: &str = include_str!("../sql/backlog.sql");
@@ -27,6 +27,7 @@ pub struct WorkerMetrics {
     attempts: IntCounterVec,
     reclaims: IntCounter,
     delivery: Histogram,
+    in_flight: IntGaugeVec,
     database_healthy: IntGauge,
     last_response: Mutex<Instant>,
 }
@@ -74,6 +75,16 @@ impl WorkerMetrics {
                     "Duration of one call to the sink",
                 )),
             ),
+            in_flight: register(
+                &registry,
+                IntGaugeVec::new(
+                    Opts::new(
+                        "replaybox_deliveries_in_flight",
+                        "Deliveries this worker is running or has yet to store",
+                    ),
+                    &["destination"],
+                ),
+            ),
             database_healthy: register(
                 &registry,
                 IntGauge::new(
@@ -87,10 +98,14 @@ impl WorkerMetrics {
     }
 
     pub fn database_healthy(&self) -> bool {
-        self.last_response.lock().unwrap().elapsed() < DATABASE_SILENCE
+        self.database_silence() < DATABASE_SILENCE
     }
 
-    pub(crate) fn database_responded(&self) {
+    pub fn database_silence(&self) -> Duration {
+        self.last_response.lock().unwrap().elapsed()
+    }
+
+    pub fn database_responded(&self) {
         *self.last_response.lock().unwrap() = Instant::now();
     }
 
@@ -111,9 +126,14 @@ impl WorkerMetrics {
         self.delivery.observe(duration.as_secs_f64());
     }
 
+    pub fn set_in_flight(&self, destination: &str, deliveries: usize) {
+        self.in_flight
+            .with_label_values(&[destination])
+            .set(deliveries as i64);
+    }
+
     pub(crate) fn finished(&self, outcome: &Outcome) {
         let label = match outcome {
-            Outcome::Idle | Outcome::Parked(_) => return,
             Outcome::Delivered(_) => "delivered",
             Outcome::Retry(..) => "retry",
             Outcome::FellBack(..) => "fallback",

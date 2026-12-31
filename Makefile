@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tls alerts audit clients test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features engine tls alerts audit clients test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -53,6 +53,9 @@ access: build .venv/.installed ## Test database roles, payload limits, purge and
 features: build .venv/.installed ## Test destinations, policies, delays, headers and dead letters
 	$(PYTHON) tests/features.py
 
+engine: build .venv/.installed ## Test concurrent deliveries
+	$(PYTHON) tests/engine.py
+
 tls: build .venv/.installed ## Test verified TLS to PostgreSQL (needs Docker and openssl)
 	$(PYTHON) tests/tls.py
 
@@ -68,7 +71,7 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test commit/rollback through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay resilience access features tls alerts clients ## Run all tests
+test: unit smoke consumer metrics replay resilience access features engine tls alerts clients ## Run all tests
 
 example: .venv/.installed ## Run the example consumer on HANDLER_PORT (default 8080)
 	@psql "$(DATABASE_URL)" -v ON_ERROR_STOP=1 -q -f examples/consumer/schema.sql
