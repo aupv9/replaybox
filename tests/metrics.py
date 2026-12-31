@@ -122,6 +122,8 @@ def worker_counts_outcomes(url):
                     "delivered": 2,
                     "retry": 5,
                     "dead": 1,
+                    "fallback": 0,
+                    "dead_letter": 0,
                     "unavailable": 1,
                     "lost_lease": 1,
                     "db_error": 0,
