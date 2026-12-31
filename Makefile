@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features engine regressions tracing tls kafka rabbitmq aws alerts migrations rolling image compose manifests licences audit clients handlers test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features engine regressions tracing tls kafka rabbitmq aws alerts migrations rolling image compose manifests licences audit clients handlers test example collector bench drills
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -115,6 +115,14 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 
 clients: .venv/.installed ## Test the same scenario through all four adapters
 	$(PYTHON) tests/clients/run.py
+
+bench: .venv/.installed ## Load test, also of Namastack Outbox (needs Docker, Go, Maven), options in BENCH_ARGS
+	cargo build --release --locked
+	mvn -q -B -f bench/namastack/pom.xml package
+	$(PYTHON) bench/run.py $(BENCH_ARGS)
+
+drills: build .venv/.installed ## Failure drills (needs Docker, Go and a C compiler), all or those in DRILLS
+	$(PYTHON) drills/run.py $(DRILLS)
 
 test: unit smoke consumer metrics replay resilience access features engine regressions tracing tls kafka rabbitmq aws alerts migrations rolling clients handlers ## Run all tests
 
