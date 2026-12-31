@@ -4,7 +4,9 @@ use std::{collections::BTreeMap, env, error::Error};
 
 use crate::Sink;
 
+pub mod aws;
 pub mod http;
+pub mod rabbitmq;
 
 const DEFAULT: &str = "default";
 const PREFIX: &str = "DESTINATION_";
@@ -40,6 +42,8 @@ pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
 fn open(url: &str) -> Result<Box<dyn Sink>, Box<dyn Error>> {
     match url.split_once("://").map(|(scheme, _)| scheme) {
         Some("http") => Ok(Box::new(http::HttpSink::new(url)?)),
+        Some("amqp" | "amqps") => Ok(Box::new(rabbitmq::RabbitSink::new(url)?)),
+        Some("sns" | "sqs") => Ok(Box::new(aws::AwsSink::new(url)?)),
         _ => Err("unknown kind of destination".into()),
     }
 }

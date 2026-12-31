@@ -61,7 +61,7 @@ fn is_local(config: &Config) -> bool {
     }) && config.get_hostaddrs().iter().all(IpAddr::is_loopback)
 }
 
-fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig, Box<dyn Error>> {
+pub(crate) fn client_config(ca_file: Option<&Path>) -> Result<ClientConfig, Box<dyn Error>> {
     let mut roots = RootCertStore::empty();
     if let Some(path) = ca_file {
         for certificate in CertificateDer::pem_file_iter(path)? {

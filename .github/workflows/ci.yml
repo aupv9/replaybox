@@ -59,5 +59,7 @@ jobs:
       - run: make features
       - run: make tracing
       - run: make tls
+      - run: make rabbitmq
+      - run: make aws
       - run: make alerts
       - run: make clients
