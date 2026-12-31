@@ -102,6 +102,10 @@ public class Outbox {
         if (TransactionSynchronizationManager.isActualTransactionActive()
                 && TransactionSynchronizationManager.getResource(dataSource)
                         instanceof ConnectionHolder holder) {
+            if (EndedTransactions.contains(holder)) {
+                throw new IllegalStateException(
+                        "the transaction has ended, write the event before or in a new transaction");
+            }
             Connection connection = holder.getConnection();
             try {
                 if (!connection.getAutoCommit()) {

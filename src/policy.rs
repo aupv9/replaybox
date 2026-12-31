@@ -54,7 +54,8 @@ impl Policy {
         let delay = match self.backoff {
             Backoff::Fixed => base,
             Backoff::Linear => base * f64::from(failures + 1),
-            Backoff::Exponential => base * self.multiplier.powi(failures),
+            // Infinite after many failures, and zero times that is not a number.
+            Backoff::Exponential => base * self.multiplier.powi(failures).min(f64::MAX),
         }
         .min(self.max_delay.as_secs_f64());
         let seed = id.as_u128() ^ (failures as u128).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -150,6 +151,11 @@ mod tests {
             ..Policy::default()
         };
         assert_eq!(delays(&policy).last(), Some(&3600.0));
+        let eager = Policy {
+            delay: Duration::ZERO,
+            ..policy
+        };
+        assert_eq!(delays(&eager).last(), Some(&0.0));
     }
 
     #[test]

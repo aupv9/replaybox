@@ -1,4 +1,4 @@
-"""Reproductions from the adversarial review. Each fails until its finding is fixed."""
+"""Bugs that a review found. Each scenario failed before its fix."""
 
 import sys
 import threading
@@ -8,7 +8,7 @@ import psycopg
 from access import access, set_dead
 from features import enqueue, policy
 from replay import audit
-from smoke import ROOT, Handler, add, connect, event, main, wait_for, worker
+from smoke import ROOT, Handler, add, connect, event, main, relaybox, wait_for, worker
 
 sys.path.insert(0, str(ROOT / "handlers/python"))
 from relaybox_handler import Handlers  # noqa: E402
@@ -128,10 +128,25 @@ def replaying_letters_does_not_deadlock_producers(url):
         assert audit(db)
 
 
-def long_key_fits_every_destination(url):
+def key_limits_are_the_same_for_every_destination(url):
     with connect(url) as db:
         db.execute("INSERT INTO relaybox.subscription VALUES ('test.v1', 'warehouse')")
         enqueue(db, "k" * 256)
+        for kind in ("test.v1", "other.v1"):
+            for key in ("", "k" * 257, "warehouse\x1fX", None):
+                try:
+                    enqueue(db, key, kind=kind)
+                except psycopg.errors.InvalidParameterValue:
+                    continue
+                raise AssertionError(f"{kind} accepts the key {key!r}")
+
+
+def misspelled_destination_is_refused(url):
+    for name in ("MY-KAFKA", "", "_X", "X" * 64):
+        with relaybox(url, **{f"DESTINATION_{name}": "http://127.0.0.1:1/x"}) as process:
+            process.expected_exit = 2
+            assert process.wait(10) == 2, name
+            assert "a destination has up to 63 letters" in process.read_log()
 
 
 def another_key_does_not_block_a_destination(url):
@@ -171,7 +186,8 @@ SCENARIOS = [
     null_status_does_not_end_the_worker,
     result_that_cannot_be_stored_does_not_stop_the_rest,
     replaying_letters_does_not_deadlock_producers,
-    long_key_fits_every_destination,
+    key_limits_are_the_same_for_every_destination,
+    misspelled_destination_is_refused,
     another_key_does_not_block_a_destination,
     open_transaction_does_not_slow_claims,
 ]

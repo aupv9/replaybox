@@ -6,6 +6,7 @@ acknowledged without calling the function.
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import re
@@ -26,6 +27,8 @@ __all__ = ["Event", "Handlers", "PermanentError"]
 
 PATH = "/internal/outbox"
 MAX_BODY = 1024 * 1024
+# Not all of 127.0.0.0/8: Istio forwards requests of other hosts from 127.0.0.6.
+WORKER_ADDRESSES = {ip_address("127.0.0.1"), ip_address("::1")}
 UUID_TEXT = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 log = logging.getLogger("relaybox_handler")
 
@@ -87,13 +90,19 @@ class Handlers:
 
     def _register(self, path, kind, decode):
         def register(function):
+            # Calling one of these only creates an object, nothing would happen.
+            if inspect.iscoroutinefunction(function) or inspect.isgeneratorfunction(function):
+                raise TypeError("the function must be a plain one, not async and without yield")
+
             def call(event, conn):
                 if decode:
                     try:
                         event = replace(event, payload=decode(event.payload))
                     except Exception as error:
                         raise _Rejected(400, "invalid payload") from error
-                function(event, conn)
+                result = function(event, conn)
+                if inspect.isawaitable(result) or inspect.isgenerator(result):
+                    raise TypeError("the function did not run, it returned something to await or iterate")
 
             if kind in self._functions[path]:
                 raise ValueError(f"{kind} already has a function")
@@ -181,7 +190,7 @@ class Handlers:
         return 204
 
     def _apply(self, event, function):
-        started = False
+        started = completed = False
         try:
             with self._connect() as conn, conn.transaction():
                 # A concurrent delivery of the same id waits here until the first one ends.
@@ -198,6 +207,10 @@ class Handlers:
                 if conn.info.transaction_status == TransactionStatus.INERROR:
                     # PostgreSQL would answer COMMIT with a rollback, but not with an error.
                     raise RuntimeError("the function ignored a database error")
+                completed = True
+            if not completed:
+                # The transaction swallows psycopg.Rollback.
+                raise RuntimeError("the function rolled back")
         except PermanentError as error:
             raise _Rejected(422, "permanent error") from error
         except Exception as error:
@@ -235,7 +248,7 @@ def _is_loopback(peer):
         address = ip_address(peer)
     except ValueError:
         return False
-    return (getattr(address, "ipv4_mapped", None) or address).is_loopback
+    return (getattr(address, "ipv4_mapped", None) or address) in WORKER_ADDRESSES
 
 
 class _Server(ThreadingMixIn, WSGIServer):

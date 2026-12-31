@@ -105,8 +105,8 @@ class App:
         return request("POST", self.port, path, body, {"Idempotency-Key": key, **headers})
 
 
-def request(method, port, path, body=None, headers=None, host="127.0.0.1"):
-    connection = http.client.HTTPConnection(host, port, timeout=20)
+def request(method, port, path, body=None, headers=None, host="127.0.0.1", source=""):
+    connection = http.client.HTTPConnection(host, port, timeout=20, source_address=(source, 0))
     try:
         connection.request(method, path, body and body.encode(), headers or {})
         return connection.getresponse().status
@@ -354,6 +354,10 @@ def invalid_requests_are_not_acknowledged(app, db, outbox, url):
     assert app.post(good, path=PATH + "/other") == 404
     assert request("GET", app.port, PATH) == 405
     assert app.post(good, **{"X-Forwarded-For": "127.0.0.1"}) == 403
+    if "java" not in app.target and "spring" not in app.target:
+        # Istio forwards requests of other hosts from here.
+        headers = {"Idempotency-Key": good["id"]}
+        assert request("POST", app.port, PATH, json.dumps(good), headers, source="127.0.0.6") == 403
     assert effects(db) == [] and inbox(db) == []
     # Whatever JSON allows, up to the largest event that enqueue() takes.
     odd = {"a": [1, -0.5e-3, True, None, {}, [], {"b": [[]]}], "é\n\\\"\u2028/": "\u0001😀 {[,:"}
@@ -442,6 +446,16 @@ def spring_writes_events_with_the_business_data(app, db, outbox, url):
     assert written()[1] == [
         (f"K{n % 2}", "order.renamed.v1", {"orderId": str(n)}, default, False) for n in range(5)
     ]
+    # Whatever is written once the transaction has ended could be lost.
+    modes = ["before-commit", "after-commit-new"]
+    if "jdbc" in app.target:  # Hibernate has no savepoints here.
+        modes.append("savepoint")
+    for mode in modes:
+        assert order(mode) == "ok", mode
+        assert [event[2]["orderId"] for event in written()[1]] == [mode]
+    assert order("after-commit") == "IllegalStateException"
+    assert order("after-rollback") == "refused"
+    assert written()[1] == []
 
 
 def spring_handles_its_own_events(app, db, outbox, url):

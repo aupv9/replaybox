@@ -224,5 +224,10 @@ func fromThisHost(r *http.Request) bool {
 		}
 	}
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	return err == nil && peer.Addr().Unmap().IsLoopback()
+	if err != nil {
+		return false
+	}
+	// Not all of 127.0.0.0/8: Istio forwards requests of other hosts from 127.0.0.6.
+	address := peer.Addr().Unmap()
+	return address == netip.AddrFrom4([4]byte{127, 0, 0, 1}) || address == netip.IPv6Loopback()
 }

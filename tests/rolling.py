@@ -202,10 +202,7 @@ def upgrade_roll_back_and_upgrade_again(_):
         connect(url) as db,
         # What logins had before there was grant_access().
         login(url, "USAGE ON SCHEMA relaybox", "SELECT, INSERT ON relaybox.event") as (_, producer),
-        login(url, "USAGE ON SCHEMA relaybox", "SELECT, UPDATE ON relaybox.event") as (
-            name,
-            consumer,
-        ),
+        login(url, "USAGE ON SCHEMA relaybox", "SELECT, UPDATE ON relaybox.event") as (_, consumer),
         Fleet(SOURCE / "target/debug/relaybox") as fleet,
         Producers(producer) as producers,
     ):
@@ -218,7 +215,6 @@ def upgrade_roll_back_and_upgrade_again(_):
         wait_for(lambda: "schema is older" in new[0].read_log(), "new worker to refuse")
         assert not any(release == "new" for release, _, _ in fleet.arrivals)
         assert cli(url, "migrate").returncode == 0
-        db.execute("SELECT relaybox.grant_access(%s, 'worker')", (name,))
         producers.new_adapter.set()
         fleet.progress("old", "new")
 

@@ -132,7 +132,15 @@ impl RabbitSink {
             headers.push(("relaybox-failure", Value::Text(&failure.reason)));
         }
         let own = event.headers.iter();
-        headers.extend(own.map(|(name, value)| (name.as_str(), Value::Text(value))));
+        headers.extend(own.map(|(name, value)| {
+            let name = match name.as_str() {
+                // RabbitMQ takes these two as lists of further routing keys.
+                "CC" => "relaybox-CC",
+                "BCC" => "relaybox-BCC",
+                name => name,
+            };
+            (name, Value::Text(value))
+        }));
         let message = Message {
             exchange,
             routing_key: &routing_key,

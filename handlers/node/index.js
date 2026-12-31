@@ -13,7 +13,8 @@ const MAX_BODY = 1024 * 1024;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 const loopback = new BlockList();
-loopback.addSubnet("127.0.0.0", 8, "ipv4");
+// Not all of 127.0.0.0/8: Istio forwards requests of other hosts from 127.0.0.6.
+loopback.addAddress("127.0.0.1", "ipv4");
 loopback.addAddress("::1", "ipv6");
 
 /** Throw it when trying again cannot help. The response is 422. */

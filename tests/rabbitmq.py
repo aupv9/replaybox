@@ -163,7 +163,7 @@ def proxy(on_ack):
 
 def message_carries_everything(url):
     with connect(url) as db, broker.exchange("content"):
-        headers = {"traceparent": "00-1", "tenant": "7", "empty": ""}
+        headers = {"traceparent": "00-1", "tenant": "7", "empty": "", "CC": "x"}
         first = enqueue(db, "Đơn:1", headers, kind="order.created.v1")
         # Larger than one frame.
         payload = {"text": "é" * 90_000}
@@ -181,6 +181,8 @@ def message_carries_everything(url):
             "SELECT seq FROM relaybox.event WHERE id = %s", (first,)
         ).fetchone()
         own = {"relaybox-id": first, "relaybox-type": "order.created.v1"}
+        # The broker would take CC for a list of routing keys.
+        headers["relaybox-CC"] = headers.pop("CC")
         assert properties.headers == headers | own
         assert json.loads(messages[second][2]) == payload
         assert "é" not in log and PASSWORD not in log and LOGIN not in log

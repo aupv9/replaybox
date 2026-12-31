@@ -42,7 +42,7 @@ bạn tự build cho tới khi có.
 kubectl delete job relaybox-migrate --ignore-not-found
 kubectl apply -k deploy/kubernetes/migrate
 kubectl wait --for=condition=complete --timeout=30m job/relaybox-migrate
-# Lần đầu, và sau mỗi lần nâng cấp: grant_access cho từng tài khoản, xem operations.md.
+# Lần đầu: grant_access cho từng tài khoản, xem operations.md.
 kubectl apply -k deploy/kubernetes/outbox
 kubectl apply -k deploy/kubernetes/monitoring
 ```

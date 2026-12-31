@@ -121,7 +121,7 @@ hàm chính đã commit mà worker không nhận được phản hồi, fallback
 logger `relaybox_handler` (Python), `relaybox.handler` (Java) hoặc `slog` (Go) để xem chi tiết. Node nhận
 `{ onError: (error, event) => … }` ở tham số thứ ba của `Handlers`.
 
-**Endpoint không có xác thực**, nên thư viện chỉ nhận request từ loopback và từ chối request có header
+**Endpoint không có xác thực**, nên thư viện chỉ nhận request từ `127.0.0.1` và `::1` và từ chối request có header
 của proxy (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`). Proxy chạy cùng máy phải gửi một trong các
 header này; tốt nhất là không chuyển tiếp `/internal` ra ngoài.
 

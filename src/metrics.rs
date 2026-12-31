@@ -8,7 +8,7 @@ use std::{
 };
 
 use prometheus::{
-    Gauge, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
+    GaugeVec, Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts,
     Registry, TextEncoder, core::Collector,
 };
 use tiny_http::{Header, Method, Response, Server};
@@ -157,27 +157,43 @@ impl Default for WorkerMetrics {
 pub fn collect_backlog(database: &Database) -> Result<String, postgres::Error> {
     let mut db = database.connect()?;
     db.batch_execute("SET statement_timeout = '5s'")?;
-    let row = db.query_one(BACKLOG, &[])?;
+    let rows = db.query(BACKLOG, &[])?;
+    let dead_letters = db.query_one("SELECT count(*) FROM relaybox.dead_letter", &[])?;
 
     let registry = Registry::new();
     let events = register(
         &registry,
         IntGaugeVec::new(
             Opts::new("replaybox_events", "Unfinished events by state"),
-            &["state"],
+            &["destination", "state"],
         ),
     );
-    for state in ["ready", "leased", "dead"] {
-        events.with_label_values(&[state]).set(row.get(state));
-    }
-    register(
+    let oldest = register(
         &registry,
-        Gauge::new(
-            "replaybox_oldest_pending_seconds",
-            "How long the oldest unfinished event has been due, dead included; 0 when there is none",
+        GaugeVec::new(
+            Opts::new(
+                "replaybox_oldest_pending_seconds",
+                "How long the oldest unfinished event has been due, dead included; 0 when there is none",
+            ),
+            &["destination"],
         ),
-    )
-    .set(row.get("oldest_seconds"));
+    );
+    // Always there, so that a missing series means a missing collector.
+    oldest.with_label_values(&["default"]).set(0.0);
+    for state in ["ready", "leased", "dead"] {
+        events.with_label_values(&["default", state]).set(0);
+    }
+    for row in rows {
+        let destination: &str = row.get("destination");
+        oldest
+            .with_label_values(&[destination])
+            .set(row.get("oldest_seconds"));
+        for state in ["ready", "leased", "dead"] {
+            events
+                .with_label_values(&[destination, state])
+                .set(row.get(state));
+        }
+    }
     register(
         &registry,
         IntGauge::new(
@@ -185,7 +201,7 @@ pub fn collect_backlog(database: &Database) -> Result<String, postgres::Error> {
             "Events moved to dead_letter, which do not block their key",
         ),
     )
-    .set(row.get("dead_letters"));
+    .set(dead_letters.get(0));
     Ok(encode(&registry))
 }
 

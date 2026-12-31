@@ -112,7 +112,7 @@ def collector_login_reads_counts_only(url):
     with connect(url) as db, access(url, "collector") as collector_url:
         add(db, "A")
         with relaybox(collector_url, "collector", **ANY_PORT) as process:
-            assert samples(process)['replaybox_events{state="ready"}'] == 1
+            assert samples(process)['replaybox_events{destination="default",state="ready"}'] == 1
         with connect(collector_url) as conn:
             rejected(conn, DENIED, "SELECT payload FROM relaybox.event")
             rejected(conn, DENIED, "SELECT stream FROM relaybox.event")

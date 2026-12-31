@@ -21,6 +21,7 @@ from smoke import (
 )
 
 ANY_PORT = {"METRICS_ADDR": "127.0.0.1:0"}
+OLDEST = 'replaybox_oldest_pending_seconds{destination="default"}'
 
 
 def scrape(process, path="/metrics"):
@@ -62,14 +63,14 @@ def attempts(process):
 def collector_reports_backlog(url):
     def expected(ready, leased, dead):
         return {
-            'replaybox_events{state="ready"}': ready,
-            'replaybox_events{state="leased"}': leased,
-            'replaybox_events{state="dead"}': dead,
+            'replaybox_events{destination="default",state="ready"}': ready,
+            'replaybox_events{destination="default",state="leased"}': leased,
+            'replaybox_events{destination="default",state="dead"}': dead,
             "replaybox_dead_letters": 0,
         }
 
     with connect(url) as db, relaybox(url, "collector", **ANY_PORT) as collector:
-        assert samples(collector) == {**expected(0, 0, 0), "replaybox_oldest_pending_seconds": 0}
+        assert samples(collector) == {**expected(0, 0, 0), OLDEST: 0}
 
         done, dead, leased = add(db, "A"), add(db, "B"), add(db, "C")
         for state in ("done", "dead"):
@@ -84,7 +85,7 @@ def collector_reports_backlog(url):
                 (age, event_id),
             )
         values = samples(collector)
-        oldest = values.pop("replaybox_oldest_pending_seconds")
+        oldest = values.pop(OLDEST)
         assert values == expected(2, 1, 1), values
         assert 300 <= oldest < 310, oldest
 
@@ -97,9 +98,18 @@ def delayed_events_are_not_old_before_their_time(url):
                 (key, due),
             )
         db.execute("UPDATE relaybox.event SET created_at = now() - interval '900 seconds'")
-        assert 10 <= samples(collector)["replaybox_oldest_pending_seconds"] < 20
+        assert 10 <= samples(collector)[OLDEST] < 20
         db.execute("DELETE FROM relaybox.event WHERE stream = 'B'")
-        assert samples(collector)["replaybox_oldest_pending_seconds"] == 0
+        assert samples(collector)[OLDEST] == 0
+
+        # A destination that no worker serves is visible by its name.
+        db.execute("INSERT INTO relaybox.subscription VALUES ('test.v1', 'nobody')")
+        add(db, "C")
+        db.execute("UPDATE relaybox.event SET created_at = now() - interval '900 seconds'")
+        values = samples(collector)
+        assert values['replaybox_events{destination="nobody",state="ready"}'] == 1
+        assert values['replaybox_oldest_pending_seconds{destination="nobody"}'] >= 900
+        assert values[OLDEST] == 0
 
 
 def collector_fails_the_scrape_when_the_query_fails(url):

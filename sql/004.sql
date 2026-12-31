@@ -99,8 +99,11 @@ GRANT INSERT (stream, kind, payload), SELECT (id) ON relaybox.event TO relaybox_
 
 -- A worker may update states, but not take an event out of dead or done: that would be
 -- a replay without audit. The table owner and superusers can still repair data.
+-- The search_path keeps a temporary table from standing in for the catalog.
 CREATE FUNCTION relaybox.guard_final_state() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
 BEGIN
   IF (OLD.state = 'dead' AND current_user = 'relaybox_replay_owner')
     OR EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname = current_user AND r.rolsuper)

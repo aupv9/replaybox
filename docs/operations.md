@@ -34,8 +34,7 @@ SELECT relaybox.grant_access('orders_worker', 'worker');
 | `operator` | Như `viewer`, thêm replay |
 | `purger` | Xóa event `done` đã cũ bằng `relaybox.purge_done` |
 
-Sau mỗi lần chạy migration, gọi lại `grant_access` cho mọi tài khoản. Hàm này chạy lại bao nhiêu lần cũng
-được.
+Migration tự cấp thêm quyền mới cho các tài khoản này. Gọi lại `grant_access` bao nhiêu lần cũng được.
 
 
 Một tài khoản có thể nhận nhiều loại. `relaybox.revoke_access(<tài khoản>)` thu hồi các quyền này.
@@ -54,8 +53,8 @@ Metric chia làm hai nguồn, đều ở định dạng Prometheus tại `/metri
 
 | Nguồn | Metric | Ý nghĩa |
 |---|---|---|
-| Collector | `replaybox_events{state}` | Số event `ready`, `leased`, `dead` |
-| Collector | `replaybox_oldest_pending_seconds` | Event chưa xong đã chờ lâu nhất bao lâu, gồm cả `dead`; 0 khi rỗng. Event hẹn giờ chỉ tính từ giờ hẹn |
+| Collector | `replaybox_events{destination,state}` | Số event `ready`, `leased`, `dead` |
+| Collector | `replaybox_oldest_pending_seconds{destination}` | Event chưa xong đã chờ lâu nhất bao lâu, gồm cả `dead`; 0 khi rỗng. Event hẹn giờ chỉ tính từ giờ hẹn |
 | Collector | `replaybox_dead_letters` | Số event trong `dead_letter` |
 | Mỗi worker | `replaybox_attempts_total{outcome}` | `delivered`, `retry`, `fallback`, `dead`, `dead_letter`, `unavailable`, `lost_lease`, `db_error` |
 | Mỗi worker | `replaybox_deliveries_in_flight{destination}` | Số event đang giao, xem [engine.md](engine.md) |

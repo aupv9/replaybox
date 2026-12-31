@@ -22,7 +22,11 @@ ALTER TABLE relaybox.event
   ADD COLUMN key         text,
   ADD COLUMN last_error  text,
   -- As the producer asked. available_at changes with every attempt.
-  ADD COLUMN deliver_at  timestamptz;
+  ADD COLUMN deliver_at  timestamptz,
+  -- Room for the name of the destination. enqueue() checks the key itself. NOT VALID
+  -- skips reading the whole table: existing rows passed a stricter check.
+  DROP CONSTRAINT event_stream_check,
+  ADD CONSTRAINT event_stream_check CHECK (char_length(stream) BETWEEN 1 AND 320) NOT VALID;
 
 -- Workers of the previous release know no destinations and would hand every event to
 -- their own handler. session.sql has the setting that tells newer ones apart.
@@ -65,7 +69,10 @@ CREATE TABLE relaybox.policy (
   -- Each delay is spread by up to this fraction of itself in both directions.
   jitter             float8 NOT NULL DEFAULT 0 CHECK (jitter BETWEEN 0 AND 1),
   -- HTTP statuses that will not get better by trying again.
-  permanent_statuses int[] NOT NULL DEFAULT '{}',
+  permanent_statuses int[] NOT NULL DEFAULT '{}' CHECK (
+    coalesce(array_ndims(permanent_statuses), 1) = 1
+    AND array_position(permanent_statuses, NULL) IS NULL
+  ),
   -- Offer the event to the destination's fallback before giving up on it.
   fallback           boolean NOT NULL DEFAULT false,
   -- 'block' keeps the key waiting for a replay, 'dead_letter' lets it go on.
@@ -90,11 +97,12 @@ CREATE TABLE relaybox.dead_letter (
 CREATE INDEX dead_letter_seq ON relaybox.dead_letter (seq);
 
 CREATE OR REPLACE VIEW relaybox.dead_event AS
-SELECT id, stream, kind, failures, created_at, destination, last_error, true AS blocks_key
+SELECT id, coalesce(key, stream) AS stream, kind, failures, created_at, destination, last_error,
+  true AS blocks_key
 FROM relaybox.event
 WHERE state = 'dead'
 UNION ALL
-SELECT id, stream, kind, failures, created_at, destination, last_error, false
+SELECT id, coalesce(key, stream), kind, failures, created_at, destination, last_error, false
 FROM relaybox.dead_letter;
 
 -- See 004.sql.
@@ -139,10 +147,17 @@ AS $$
 DECLARE
   max_bytes constant int := 256 * 1024;
   max_header_bytes constant int := 8 * 1024;
+  -- Between destination and key in stream, so that no key looks like that of another
+  -- destination.
+  separator constant text := chr(31);
   first_id uuid;
   event_id uuid;
   target text;
 BEGIN
+  IF k IS NULL OR char_length(k) NOT BETWEEN 1 AND 256 OR strpos(k, separator) > 0 THEN
+    RAISE EXCEPTION 'key must have 1 to 256 characters, none of them U+001F'
+      USING ERRCODE = 'invalid_parameter_value';
+  END IF;
   IF jsonb_typeof(body) IS DISTINCT FROM 'object' THEN
     RAISE EXCEPTION 'payload must be a JSON object, not %', coalesce(jsonb_typeof(body), 'SQL NULL')
       USING ERRCODE = 'invalid_parameter_value';
@@ -191,7 +206,7 @@ BEGIN
     INSERT INTO relaybox.event
       (stream, key, destination, kind, payload, headers, available_at, deliver_at)
     VALUES (
-      CASE target WHEN 'default' THEN k ELSE target || ':' || k END,
+      CASE target WHEN 'default' THEN k ELSE target || separator || k END,
       CASE target WHEN 'default' THEN NULL ELSE k END,
       target, t, body, enqueue.headers, greatest(enqueue.deliver_at, now()), enqueue.deliver_at
     )
@@ -329,6 +344,7 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
   dead_id uuid;
+  letters uuid[];
   replayed int := 0;
 BEGIN
   IF max_events IS NULL OR max_events NOT BETWEEN 1 AND 10000 THEN
@@ -347,14 +363,20 @@ BEGIN
     replayed := replayed + 1;
     RETURN NEXT dead_id;
   END LOOP;
-  FOR dead_id IN
+  letters := ARRAY(
     SELECT d.id
     FROM relaybox.dead_letter d
     WHERE only_kind IS NULL OR d.kind = only_kind
     ORDER BY d.seq
     LIMIT max_events - replayed
     FOR UPDATE SKIP LOCKED
-  LOOP
+  );
+  -- In the order of enqueue_many(), or the two could deadlock.
+  PERFORM pg_advisory_xact_lock(l.lock) FROM (
+    SELECT DISTINCT hashtextextended(coalesce(d.key, d.stream), 0) AS lock
+    FROM relaybox.dead_letter d WHERE d.id = ANY (letters) ORDER BY 1
+  ) l;
+  FOREACH dead_id IN ARRAY letters LOOP
     PERFORM relaybox.replay(dead_id, reason, ticket);
     RETURN NEXT dead_id;
   END LOOP;
@@ -389,7 +411,7 @@ BEGIN
       'EXECUTE ON FUNCTION relaybox.move_to_dead_letter(uuid, uuid, text)'
     ]
     WHEN 'collector' THEN ARRAY[
-      'SELECT (state, created_at, deliver_at) ON relaybox.event',
+      'SELECT (state, destination, created_at, deliver_at) ON relaybox.event',
       'SELECT (id) ON relaybox.dead_letter'
     ]
     WHEN 'viewer' THEN ARRAY[
@@ -433,10 +455,17 @@ BEGIN
     UNION
     SELECT DISTINCT p.kind, a.grantee
     FROM (VALUES ('worker', 'UPDATE'), ('collector', 'SELECT')) p (kind, privilege)
-    JOIN pg_attribute c ON c.attrelid = 'relaybox.event'::regclass AND c.attname = 'state'
-    CROSS JOIN aclexplode(c.attacl) a
+    CROSS JOIN (
+      -- Granted on the whole table or only on the column.
+      SELECT t.relacl AS acl, t.relowner FROM pg_class t WHERE t.oid = 'relaybox.event'::regclass
+      UNION ALL
+      SELECT c.attacl, 0
+      FROM pg_attribute c
+      WHERE c.attrelid = 'relaybox.event'::regclass AND c.attname = 'state'
+    ) source
+    CROSS JOIN aclexplode(source.acl) a
     WHERE a.privilege_type = p.privilege
-      AND a.grantee <> 0
+      AND a.grantee NOT IN (0, source.relowner)
       -- Not the roles that own the functions.
       AND a.grantee NOT IN (SELECT f.proowner FROM pg_proc f WHERE f.prosecdef)
   LOOP

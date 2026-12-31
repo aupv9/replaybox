@@ -33,7 +33,9 @@ Hoặc chỉ cần `publisher.publishEvent(new OrderCreated(…))` với `Applic
 biểu thức SpEL trong annotation.
 
 - Event nằm trong transaction hiện tại: rollback thì không có event. Không có transaction trên database
-  của outbox thì `schedule` và `publishEvent` ném `IllegalStateException`.
+  của outbox thì `schedule` và `publishEvent` ném `IllegalStateException`. Trong `afterCommit` hoặc
+  `@TransactionalEventListener(AFTER_COMMIT)` cũng vậy, vì transaction đã kết thúc; hãy ghi event trước đó hoặc
+  mở transaction mới với `REQUIRES_NEW`.
 - Loại event lấy từ `@OutboxEvent`, từ cấu hình `relaybox.types`, hoặc từ `OutboxOptions.withType`. Không
   có thì báo lỗi, không bao giờ dùng tên class.
 - `outbox.schedule(payload, key, OutboxOptions.DEFAULT.withHeader("tenant", "7").withDeliverAt(time))`

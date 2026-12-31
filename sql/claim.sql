@@ -8,13 +8,20 @@
 WITH candidate AS MATERIALIZED (
   SELECT locked.seq, locked.state
   FROM (
-    SELECT e.seq, e.stream
-    FROM relaybox.event e
-    WHERE e.destination >= $2::text
-      AND (e.destination, e.available_at) <= ($2::text, now())
-      AND e.state IN ('ready', 'leased')
-    ORDER BY e.destination, e.available_at, e.seq
-    LIMIT 100 + 10 * $1::int
+    -- Only the first of a stream can be its head. Looking for the head once per stream
+    -- matters when old snapshots keep thousands of finished events in the index.
+    SELECT min(w.seq) AS seq, w.stream
+    FROM (
+      SELECT e.seq, e.stream, e.available_at
+      FROM relaybox.event e
+      WHERE e.destination >= $2::text
+        AND (e.destination, e.available_at) <= ($2::text, now())
+        AND e.state IN ('ready', 'leased')
+      ORDER BY e.destination, e.available_at, e.seq
+      LIMIT 100 + 10 * $1::int
+    ) w
+    GROUP BY w.stream
+    ORDER BY min(w.available_at), min(w.seq)
   ) due
   -- Runs row by row in the order above and stops once it has locked enough events.
   CROSS JOIN LATERAL (

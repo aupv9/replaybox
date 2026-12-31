@@ -15,7 +15,8 @@ DESTINATION_ORDERS='amqps://relay:mat-khau@rabbit.internal/shop?exchange=orders'
 
 Body là payload, `content_type` là `application/json`, `message_id` là id của event và message luôn
 persistent. Header gồm `relaybox-id`, `relaybox-type`, `relaybox-sequence` (số nguyên) và các header
-của ứng dụng. Message vào dead letter exchange có thêm `relaybox-failure` chứa lý do.
+của ứng dụng. RabbitMQ dùng riêng hai tên `CC` và `BCC`, nên chúng thành `relaybox-CC` và `relaybox-BCC`.
+Message vào dead letter exchange có thêm `relaybox-failure` chứa lý do.
 
 Event chỉ xong khi RabbitMQ đã xác nhận (publisher confirm). Muốn message sống qua lần khởi động lại
 của broker thì queue phải durable; nên dùng quorum queue.

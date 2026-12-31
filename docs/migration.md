@@ -44,8 +44,8 @@ Kiểm tra lại bằng `relaybox migrate --check`.
 Worker của bản trước chạy đúng trên schema mới, nên không cần dừng hệ thống:
 
 1. `relaybox migrate` bằng binary của bản mới.
-2. Cấp lại quyền: chạy `relaybox.grant_access` cho mọi tài khoản. Hàm này chạy lại được, và tài khoản
-   có quyền từ trước khi có hàm này sẽ thiếu quyền mà worker mới cần.
+2. Migration cấp thêm quyền cho các tài khoản đang ghi event, chạy worker hoặc collector. Tài khoản nhận quyền
+   qua một role khác thì chạy lại `relaybox.grant_access`; hàm này chạy lại bao nhiêu lần cũng được.
 3. Thay worker lần lượt. Worker cũ và mới chạy cùng nhau được. Worker mới khởi động trước khi có schema
    thì chờ, không nhận event.
 4. Cập nhật thư viện ghi event trong ứng dụng. Thư viện mới cần `006.sql`, nên đừng làm bước này trước bước 1.

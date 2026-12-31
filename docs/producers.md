@@ -21,6 +21,7 @@ with conn.transaction():
             deliver_at=datetime.now(UTC) + timedelta(hours=1))
 ```
 
+- **Key**: 1 đến 256 ký tự.
 - **Header**: tên gồm chữ, số, `.`, `_`, `-`; giá trị là ASCII in được; tổng tối đa 8 KiB. Tên bắt đầu
   bằng `relaybox-` bị từ chối.
 - **Thời điểm giao**: event và mọi event sau nó cùng key chờ tới lúc đó. Python từ chối `datetime` không

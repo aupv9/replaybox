@@ -24,6 +24,12 @@ pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
         let Some(name) = name.to_str().and_then(|name| name.strip_prefix(PREFIX)) else {
             continue;
         };
+        if !is_name(name) {
+            return Err(format!(
+                "{PREFIX}{name}: a destination has up to 63 letters, digits and underscores"
+            )
+            .into());
+        }
         // The URL may contain a password, so errors must not repeat it.
         let url = env::var(format!("{PREFIX}{name}"))?;
         if name == "DEFAULT" && url == "none" {
@@ -47,6 +53,15 @@ pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
         return Err("there is no destination to deliver to".into());
     }
     Ok(destinations)
+}
+
+/// Like the check of `relaybox.subscription.destination`, in capitals or not.
+fn is_name(name: &str) -> bool {
+    (1..=63).contains(&name.len())
+        && !name.starts_with('_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 fn open(url: &str) -> Result<Box<dyn Sink>, Box<dyn Error>> {

@@ -283,11 +283,14 @@ impl Worker<'_> {
     }
 }
 
-/// Whether the database objects to the data, and will do so again.
+/// Whether the database objects to this statement, and would do so again on a new
+/// connection. The other classes are about the connection, the transaction, resources
+/// or the server, 25 includes one that became a read-only standby.
 fn refused(error: &postgres::Error) -> bool {
+    const PASSING: [&str; 9] = ["08", "25", "40", "53", "55", "57", "58", "F0", "XX"];
     error
         .code()
-        .is_some_and(|state| ["22", "23", "P0"].contains(&&state.code()[..2]))
+        .is_some_and(|state| !PASSING.contains(&&state.code()[..2]))
 }
 
 /// One thread of the pool.

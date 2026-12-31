@@ -6,7 +6,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "{{ $value }} dead event(s) are blocking their keys"
+          summary: "{{ $value }} dead event(s) for {{ $labels.destination }} are blocking their keys"
           description: "Fix the handler and check the effect at the destination before replaying."
 
       - alert: ReplayboxNewDeadLetters
@@ -23,8 +23,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: "The oldest unfinished event is {{ $value | humanizeDuration }} old"
-          description: "Check that workers are running, the handler answers 2xx, and no key is blocked."
+          summary: "The oldest unfinished event for {{ $labels.destination }} is {{ $value | humanizeDuration }} old"
+          description: "Check that a worker serves this destination, that it accepts events, and that no key is blocked."
 
       - alert: ReplayboxDatabaseNotAnswering
         expr: replaybox_database_healthy == 0

@@ -15,7 +15,10 @@ import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -86,6 +89,7 @@ class Orders {
     private final TransactionTemplate transaction;
     private final DataSource dataSource;
     private final JdbcClient jdbc;
+    private volatile boolean refusedAfterRollback;
 
     Orders(
             Outbox outbox,
@@ -149,6 +153,24 @@ class Orders {
                         inTransaction(
                                 mode,
                                 () -> outbox.scheduleMany(List.of(new Renamed("")), o -> "K", options));
+                case "before-commit", "after-commit", "after-rollback", "after-commit-new" ->
+                        transaction.executeWithoutResult(
+                                status -> {
+                                    if (mode.equals("after-rollback")) {
+                                        status.setRollbackOnly();
+                                    }
+                                    TransactionSynchronizationManager.registerSynchronization(
+                                            new Late(mode));
+                                });
+                case "savepoint" -> {
+                    var nested = new TransactionTemplate(transaction.getTransactionManager());
+                    nested.setPropagationBehavior(TransactionDefinition.PROPAGATION_NESTED);
+                    transaction.executeWithoutResult(
+                            status -> {
+                                nested.executeWithoutResult(inner -> {});
+                                outbox.schedule(new Created(mode, "eu"), "K");
+                            });
+                }
                 case "unnamed" ->
                         inTransaction(mode, () -> outbox.schedule(new Unnamed(mode), "K"));
                 case "keyless" ->
@@ -167,9 +189,52 @@ class Orders {
                                         });
                 default -> throw new IllegalArgumentException(mode);
             }
-            return "ok";
+            return refusedAfterRollback ? "refused" : "ok";
         } catch (RuntimeException error) {
             return error.getClass().getSimpleName();
+        }
+    }
+
+    /** Writes an event when the transaction is about to end or has ended. */
+    private class Late implements TransactionSynchronization {
+        private final String mode;
+
+        Late(String mode) {
+            this.mode = mode;
+        }
+
+        @Override
+        public void beforeCommit(boolean readOnly) {
+            if (mode.equals("before-commit")) {
+                write();
+            }
+        }
+
+        @Override
+        public void afterCommit() {
+            if (mode.equals("after-commit")) {
+                write();
+            } else if (mode.equals("after-commit-new")) {
+                var other = new TransactionTemplate(transaction.getTransactionManager());
+                other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+                other.executeWithoutResult(status -> write());
+            }
+        }
+
+        @Override
+        public void afterCompletion(int status) {
+            if (mode.equals("after-rollback")) {
+                try {
+                    write();
+                } catch (IllegalStateException expected) {
+                    // Spring only logs what is thrown here.
+                    refusedAfterRollback = true;
+                }
+            }
+        }
+
+        private void write() {
+            outbox.schedule(new Created(mode, "eu"), "K");
         }
     }
 

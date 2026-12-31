@@ -7,9 +7,9 @@ tests:
   - name: healthy backlog is silent
     interval: 1m
     input_series:
-      - series: replaybox_events{state="dead"}
+      - series: replaybox_events{destination="default",state="dead"}
         values: 0x20
-      - series: replaybox_oldest_pending_seconds
+      - series: replaybox_oldest_pending_seconds{destination="billing"}
         values: 60x20
     alert_rule_test:
       - { eval_time: 20m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
@@ -19,18 +19,18 @@ tests:
   - name: dead event alerts at once and clears after replay
     interval: 1m
     input_series:
-      - series: replaybox_events{state="dead"}
+      - series: replaybox_events{destination="default",state="dead"}
         values: 0 2 2 0
-      - series: replaybox_events{state="ready"}
+      - series: replaybox_events{destination="default",state="ready"}
         values: 5x3
     alert_rule_test:
       - { eval_time: 0m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
       - eval_time: 1m
         alertname: ReplayboxDeadEvents
         exp_alerts:
-          - exp_labels: { severity: critical, state: dead }
+          - exp_labels: { severity: critical, destination: default, state: dead }
             exp_annotations:
-              summary: "2 dead event(s) are blocking their keys"
+              summary: "2 dead event(s) for default are blocking their keys"
               description: "Fix the handler and check the effect at the destination before replaying."
       - { eval_time: 3m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
 
@@ -53,17 +53,17 @@ tests:
   - name: old backlog alerts only after five minutes
     interval: 1m
     input_series:
-      - series: replaybox_oldest_pending_seconds
+      - series: replaybox_oldest_pending_seconds{destination="billing"}
         values: 90x10
     alert_rule_test:
       - { eval_time: 4m, alertname: ReplayboxPendingTooOld, exp_alerts: [] }
       - eval_time: 5m
         alertname: ReplayboxPendingTooOld
         exp_alerts:
-          - exp_labels: { severity: warning }
+          - exp_labels: { severity: warning, destination: billing }
             exp_annotations:
-              summary: "The oldest unfinished event is 1m 30s old"
-              description: "Check that workers are running, the handler answers 2xx, and no key is blocked."
+              summary: "The oldest unfinished event for billing is 1m 30s old"
+              description: "Check that a worker serves this destination, that it accepts events, and that no key is blocked."
 
   - name: worker without database answer alerts after one minute
     interval: 1m

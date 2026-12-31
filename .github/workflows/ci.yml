@@ -79,6 +79,7 @@ jobs:
       - run: make access
       - run: make features
       - run: make engine
+      - run: make regressions
       - run: make tracing
       - run: make tls
       - run: make rabbitmq

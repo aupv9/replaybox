@@ -12,6 +12,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
+import org.springframework.transaction.ConfigurableTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
@@ -41,6 +42,12 @@ public class RelayboxAutoConfiguration {
             EventTypes types,
             ObjectProvider<OutboxHeadersProvider> providers) {
         return new Outbox(dataSource, json, types, providers);
+    }
+
+    @Bean
+    EndedTransactions outboxEndedTransactions(
+            DataSource dataSource, ObjectProvider<ConfigurableTransactionManager> managers) {
+        return new EndedTransactions(dataSource, managers);
     }
 
     @Bean
