@@ -1,5 +1,7 @@
 -e ./adapters/python
+-e ./handlers/python
 psycopg[binary]>=3.2
 opentelemetry-api>=1.30
 moto[server]>=5.2
 pika>=1.4
+uvicorn>=0.30

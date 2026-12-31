@@ -22,7 +22,7 @@ EXAMPLE = ROOT / "examples/consumer"
 @contextmanager
 def consumer():
     """Run the example on its own database, yield (database connection, port)."""
-    with temporary_database(EXAMPLE / "schema.sql") as url, connect(url) as db:
+    with temporary_database(ROOT / "handlers/inbox.sql", EXAMPLE / "schema.sql") as url, connect(url) as db:
         process = subprocess.Popen(
             [sys.executable, EXAMPLE / "app.py"],
             env={**os.environ, "DATABASE_URL": url, "HANDLER_PORT": "0"},
@@ -181,8 +181,8 @@ def invalid_requests_are_not_acknowledged(url):
     with consumer() as (target, port):
         event_id = str(uuid4())
         assert post(port, envelope(event_id), str(uuid4())) == 400
-        assert post(port, envelope(event_id, kind="order.created.v2"), event_id) == 400
-        assert post(port, envelope(event_id, amount="100"), event_id) == 400
+        assert post(port, envelope(event_id, kind="order.created.v2"), event_id) == 501
+        assert post(port, envelope(event_id, amount="100"), event_id) == 422
         assert post(port, "[]", event_id) == 400
         assert post(port, "{not json", event_id) == 400
         assert inbox(target) == []

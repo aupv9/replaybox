@@ -5,3 +5,6 @@ __pycache__/
 *.egg-info/
 /adapters/java/target/
 /tests/clients/java/target/
+/adapters/spring-boot-starter/target/
+/handlers/java/target/
+/tests/handler_apps/*/target/

@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "relaybox-handler"
+version = "0.1.0"
+description = "Nhận event từ outbox, mỗi event chỉ có tác dụng một lần (WSGI và ASGI)"
+requires-python = ">=3.10"
+dependencies = ["psycopg>=3.1"]
+
+[tool.setuptools]
+packages = ["relaybox_handler"]
