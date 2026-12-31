@@ -1,13 +1,56 @@
 //! Deliver to a handler in the same Pod.
 
-use std::{error::Error, io, net::IpAddr, time::Duration};
+use std::{
+    cell::Cell,
+    error::Error,
+    io,
+    net::IpAddr,
+    time::{Duration, Instant},
+};
+
+use ureq::{
+    config::Config,
+    http::{Response, header},
+    unversioned::{
+        resolver::DefaultResolver,
+        transport::{ConnectionDetails, Connector, DefaultConnector, Transport},
+    },
+};
 
 use crate::{Delivery, Event, Failure, Sink};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Shorter than handlers keep an idle connection open, so they rarely close one that is
+/// about to be used.
+const MAX_IDLE: Duration = Duration::from_secs(1);
+/// Reading the rest of a response is what allows to use its connection again.
+const MAX_DISCARDED: u64 = 64 * 1024;
 /// Passed on as HTTP headers as well, so that tracing libraries find them.
 const TRACE_HEADERS: [&str; 3] = ["traceparent", "tracestate", "baggage"];
+
+thread_local! {
+    /// Whether the last request of this thread opened a connection.
+    static CONNECTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs after the connector that opens connections, which the pool only asks when it has
+/// no open one.
+#[derive(Debug)]
+struct NoteConnection;
+
+impl<In: Transport> Connector<In> for NoteConnection {
+    type Out = In;
+
+    fn connect(
+        &self,
+        _: &ConnectionDetails,
+        connection: Option<In>,
+    ) -> Result<Option<In>, ureq::Error> {
+        CONNECTED.set(true);
+        Ok(connection)
+    }
+}
 
 pub struct HttpSink {
     agent: ureq::Agent,
@@ -26,16 +69,22 @@ impl HttpSink {
         if uri.query().is_some() {
             return Err("an HTTP handler URL cannot have a query".into());
         }
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TIMEOUT))
+        // The worker limits the concurrency, and with it the number of connections.
+        let config = Config::builder()
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .proxy(None)
-            .max_idle_connections(0)
-            .build()
-            .into();
+            .max_idle_connections(usize::MAX)
+            .max_idle_connections_per_host(usize::MAX)
+            .max_idle_age(MAX_IDLE)
+            .build();
+        let agent = ureq::Agent::with_parts(
+            config,
+            DefaultConnector::new().chain(NoteConnection),
+            DefaultResolver::default(),
+        );
         Ok(Self {
             agent,
             url: url.trim_end_matches('/').to_owned(),
@@ -43,23 +92,22 @@ impl HttpSink {
     }
 
     fn post(&self, url: &str, event: &Event, failure: Option<&Failure>) -> Delivery {
-        let mut request = self
-            .agent
-            .post(url)
-            .header("Content-Type", "application/json")
-            .header("Idempotency-Key", event.id.to_string());
-        for (name, value) in &event.headers {
-            if TRACE_HEADERS
-                .iter()
-                .any(|trace| name.eq_ignore_ascii_case(trace))
-            {
-                request = request.header(name, value);
+        let started = Instant::now();
+        CONNECTED.set(false);
+        let result = match self.send(url, event, failure, TIMEOUT, MAX_IDLE) {
+            // The handler may have closed an idle connection just as it was picked, so
+            // this says nothing about the event. Ask again on a new connection.
+            Err(error) if connection_lost(&error) && !CONNECTED.get() => {
+                let left = TIMEOUT.saturating_sub(started.elapsed());
+                match self.send(url, event, failure, left, Duration::ZERO) {
+                    // Unless there is no handler any more: the event may have crashed it.
+                    Err(again) if never_connected(&again) => Err(error),
+                    result => result,
+                }
             }
-        }
-        if let Some(failure) = failure {
-            request = request.header("Relaybox-Failure", &failure.reason);
-        }
-        match request.send(&event.envelope) {
+            result => result,
+        };
+        match result {
             Ok(response) if response.status().is_success() => Delivery::Accepted,
             Ok(response) => {
                 let failure = Failure {
@@ -82,6 +130,45 @@ impl HttpSink {
             }
         }
     }
+
+    fn send(
+        &self,
+        url: &str,
+        event: &Event,
+        failure: Option<&Failure>,
+        timeout: Duration,
+        max_idle: Duration,
+    ) -> Result<Response<()>, ureq::Error> {
+        let mut request = self
+            .agent
+            .post(url)
+            .config()
+            .timeout_global(Some(timeout))
+            .max_idle_age(max_idle)
+            .build()
+            .header("Content-Type", "application/json")
+            .header("Idempotency-Key", event.id.to_string());
+        for (name, value) in &event.headers {
+            if TRACE_HEADERS
+                .iter()
+                .any(|trace| name.eq_ignore_ascii_case(trace))
+            {
+                request = request.header(name, value);
+            }
+        }
+        if let Some(failure) = failure {
+            request = request.header("Relaybox-Failure", &failure.reason);
+        }
+        let mut response = request.send(&event.envelope)?;
+        if response.headers().contains_key(header::CONTENT_LENGTH)
+            || response.headers().contains_key(header::TRANSFER_ENCODING)
+        {
+            // The status has already decided, so a failure here does not matter.
+            let body = response.body_mut().with_config().limit(MAX_DISCARDED);
+            let _ = io::copy(&mut body.reader(), &mut io::sink());
+        }
+        Ok(response.map(|_| ()))
+    }
 }
 
 impl Sink for HttpSink {
@@ -92,6 +179,16 @@ impl Sink for HttpSink {
     fn fallback(&self, event: &Event, failure: &Failure) -> Delivery {
         self.post(&format!("{}/fallback", self.url), event, Some(failure))
     }
+}
+
+fn connection_lost(error: &ureq::Error) -> bool {
+    matches!(error, ureq::Error::Io(error) if matches!(
+        error.kind(),
+        io::ErrorKind::UnexpectedEof
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::ConnectionAborted
+            | io::ErrorKind::BrokenPipe
+    ))
 }
 
 /// A connection lost later does count: the event itself may be crashing the handler.
