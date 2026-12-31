@@ -77,6 +77,8 @@ def worker_login_delivers_but_cannot_replay(url):
                 make_due(db, ids["bad"])
             wait_for(lambda: event(db, ids["bad"]) == ("dead", 6), "dead")
             wait_for(lambda: event(db, good)[0] == "done", "delivery")
+            for _ in range(200):  # fewer are not worth parking
+                add(db, "A")
             wait_for(
                 lambda: db.execute(
                     "SELECT available_at = 'infinity' FROM relaybox.event WHERE id = %s", (blocked,)

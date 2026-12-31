@@ -1,7 +1,7 @@
 DATABASE_URL ?= postgresql://postgres:postgres@127.0.0.1:5432/postgres
 PYTHON := .venv/bin/python
 
-.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features tracing tls kafka rabbitmq aws alerts audit clients handlers test example collector
+.PHONY: help db-up db-down migrate build run lint unit smoke consumer metrics replay resilience access features engine tracing tls kafka rabbitmq aws alerts audit clients handlers test example collector
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "%-10s %s\n", $$1, $$2}'
@@ -53,6 +53,9 @@ access: build .venv/.installed ## Test database roles, payload limits, purge and
 features: build .venv/.installed ## Test destinations, policies, delays, headers and dead letters
 	$(PYTHON) tests/features.py
 
+engine: build .venv/.installed ## Test concurrent deliveries
+	$(PYTHON) tests/engine.py
+
 tracing: build .venv/.installed ## Test spans against a fake OpenTelemetry collector (needs openssl)
 	$(PYTHON) tests/tracing.py
 
@@ -82,7 +85,7 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 clients: .venv/.installed ## Test the same scenario through all four adapters
 	$(PYTHON) tests/clients/run.py
 
-test: unit smoke consumer metrics replay resilience access features tracing tls kafka rabbitmq aws alerts clients handlers ## Run all tests
+test: unit smoke consumer metrics replay resilience access features engine tracing tls kafka rabbitmq aws alerts clients handlers ## Run all tests
 
 handlers: build .venv/.installed ## Test the handler libraries and the Spring Boot starter
 	$(PYTHON) tests/handlers.py

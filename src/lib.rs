@@ -1,13 +1,14 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
+    panic::{self, AssertUnwindSafe},
     time::{Duration, Instant},
 };
 
-use postgres::Client;
+use postgres::{Client, GenericClient, types::Type};
 use uuid::Uuid;
 
 use metrics::WorkerMetrics;
-use policy::{Policies, Policy};
+use policy::Policy;
 
 pub mod database;
 pub mod metrics;
@@ -19,6 +20,10 @@ pub mod tracing;
 const CLAIM: &str = include_str!("../sql/claim.sql");
 const PARK: &str = include_str!("../sql/park.sql");
 const FINISH: &str = include_str!("../sql/finish.sql");
+const CROWDED: &str = include_str!("../sql/crowded.sql");
+const MOVE_TO_DEAD_LETTER: &str = "SELECT r.token
+  FROM unnest($1::uuid[], $2::uuid[], $3::text[]) r (id, token, error)
+  WHERE relaybox.move_to_dead_letter(r.id, r.token, r.error)";
 
 /// Wait before another worker or this one may try an event whose handler was unavailable.
 const UNAVAILABLE_DELAY: Duration = Duration::from_secs(2);
@@ -80,9 +85,6 @@ pub trait Sink: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
-    Idle,
-    /// Nothing was claimable, but blocked events were moved aside. Try again at once.
-    Parked(u64),
     Delivered(Uuid),
     /// Completed by the fallback after this failure.
     FellBack(Uuid, Failure),
@@ -110,7 +112,9 @@ pub fn claim(
     limit: i32,
     metrics: &WorkerMetrics,
 ) -> Result<Vec<Claimed>, postgres::Error> {
-    let rows = db.query(CLAIM, &[&limit, &destination])?;
+    // Unlike `query`, `query_typed` takes one round trip, and it plans for the table as
+    // it is now.
+    let rows = db.query_typed(CLAIM, &[(&limit, Type::INT4), (&destination, Type::TEXT)])?;
     metrics.database_responded();
     let claimed = rows.iter().map(|row| {
         if row.get("reclaimed") {
@@ -136,9 +140,20 @@ pub fn claim(
     Ok(claimed.collect())
 }
 
-/// Move blocked events of one destination aside. Needed when `claim` finds nothing.
+/// Whether there may be claimable events that `claim` with this limit did not reach.
+pub fn crowded(db: &mut Client, destination: &str, limit: i32) -> Result<bool, postgres::Error> {
+    // The LIMIT in claim.sql.
+    let window = 100 + 10 * limit;
+    let row = db.query_typed_one(
+        CROWDED,
+        &[(&destination, Type::TEXT), (&window, Type::INT4)],
+    )?;
+    Ok(row.get(0))
+}
+
+/// Move blocked events of one destination aside. Needed when it is `crowded`.
 pub fn park(db: &mut Client, destination: &str) -> Result<u64, postgres::Error> {
-    db.execute(PARK, &[&destination])
+    db.execute_typed(PARK, &[(&destination, Type::TEXT)])
 }
 
 /// Try to deliver one event, and its fallback if the policy asks for it. The result
@@ -165,7 +180,7 @@ fn call(
     metrics: &WorkerMetrics,
 ) -> Outcome {
     let started = Instant::now();
-    let delivery = sink.deliver(event);
+    let delivery = survive(|| sink.deliver(event));
     metrics.delivery_took(started.elapsed());
 
     let (failure, may_retry) = match delivery {
@@ -183,7 +198,7 @@ fn call(
         return Outcome::Retry(event.id, delay, failure);
     }
     if policy.fallback {
-        match sink.fallback(event, &failure) {
+        match survive(|| sink.fallback(event, &failure)) {
             Delivery::Accepted => return Outcome::FellBack(event.id, failure),
             Delivery::Unavailable(failure) => return Outcome::Unavailable(event.id, failure),
             Delivery::Failed(_) | Delivery::Rejected(_) => {}
@@ -196,75 +211,117 @@ fn call(
     }
 }
 
-/// Store the result of an attempt, unless the lease was lost in the meantime.
+/// A sink that panics must not take down the other deliveries of this process.
+fn survive(call: impl FnOnce() -> Delivery) -> Delivery {
+    panic::catch_unwind(AssertUnwindSafe(call))
+        .unwrap_or_else(|_| Delivery::Failed(Failure::new("destination panicked")))
+}
+
+/// Store the results of attempts, all or none. Those whose lease was lost in the
+/// meantime are discarded and come back as `LostLease`.
 pub fn finish(
     db: &mut Client,
-    claimed: &Claimed,
-    outcome: Outcome,
+    attempts: &[(Claimed, Outcome)],
     metrics: &WorkerMetrics,
-) -> Result<Outcome, postgres::Error> {
-    let id = claimed.event.id;
-    let (state, delay, counted, failure) = match &outcome {
-        Outcome::Delivered(_) => ("done", Duration::ZERO, 0, None),
-        Outcome::FellBack(_, failure) => ("done", Duration::ZERO, 1, Some(failure)),
-        Outcome::Retry(_, delay, failure) => ("ready", *delay, 1, Some(failure)),
-        Outcome::Unavailable(_, failure) => ("ready", UNAVAILABLE_DELAY, 0, Some(failure)),
-        Outcome::Dead(_, failure) => ("dead", Duration::ZERO, 1, Some(failure)),
-        Outcome::DeadLetter(_, failure) => {
-            let moved: bool = db
-                .query_one(
-                    "SELECT relaybox.move_to_dead_letter($1, $2, $3)",
-                    &[&id, &claimed.token, &failure.reason],
-                )?
-                .get(0);
-            return Ok(stored(id, moved, outcome, metrics));
-        }
-        Outcome::Idle | Outcome::Parked(_) | Outcome::LostLease(_) => return Ok(outcome),
-    };
-    let updated = db.execute(
-        FINISH,
-        &[
-            &id,
-            &claimed.token,
-            &state,
-            &delay.as_secs_f64(),
-            &counted,
-            &failure.map(|failure| &failure.reason),
-        ],
-    )?;
-    Ok(stored(id, updated == 1, outcome, metrics))
-}
-
-fn stored(id: Uuid, stored: bool, outcome: Outcome, metrics: &WorkerMetrics) -> Outcome {
-    metrics.database_responded();
-    let outcome = if stored {
-        outcome
+) -> Result<Vec<Outcome>, postgres::Error> {
+    let mut results = Results::default();
+    let mut letters = Results::default();
+    for (claimed, outcome) in attempts {
+        let (state, delay, counted, failure) = match outcome {
+            Outcome::Delivered(_) => ("done", Duration::ZERO, 0, None),
+            Outcome::FellBack(_, failure) => ("done", Duration::ZERO, 1, Some(failure)),
+            Outcome::Retry(_, delay, failure) => ("ready", *delay, 1, Some(failure)),
+            Outcome::Unavailable(_, failure) => ("ready", UNAVAILABLE_DELAY, 0, Some(failure)),
+            Outcome::Dead(_, failure) => ("dead", Duration::ZERO, 1, Some(failure)),
+            Outcome::DeadLetter(_, failure) => {
+                letters.push(claimed, "", Duration::ZERO, 1, Some(failure));
+                continue;
+            }
+            Outcome::LostLease(_) => continue,
+        };
+        results.push(claimed, state, delay, counted, failure);
+    }
+    let stored = if letters.ids.is_empty() {
+        results.finish(db)?
     } else {
-        Outcome::LostLease(id)
+        let mut transaction = db.transaction()?;
+        let mut stored = results.finish(&mut transaction)?;
+        stored.extend(letters.move_to_dead_letter(&mut transaction)?);
+        transaction.commit()?;
+        stored
     };
-    metrics.finished(&outcome);
-    outcome
+    metrics.database_responded();
+
+    let outcomes = attempts.iter().map(|(claimed, outcome)| {
+        let outcome = if stored.contains(&claimed.token) {
+            outcome.clone()
+        } else {
+            Outcome::LostLease(claimed.event.id)
+        };
+        metrics.finished(&outcome);
+        outcome
+    });
+    Ok(outcomes.collect())
 }
 
-/// Claim, deliver and store one event.
-pub fn tick(
-    db: &mut Client,
-    destination: &str,
-    sink: &dyn Sink,
-    policies: &Policies,
-    metrics: &WorkerMetrics,
-) -> Result<Outcome, postgres::Error> {
-    let Some(claimed) = claim(db, destination, 1, metrics)?.pop() else {
-        let parked = park(db, destination)?;
-        return Ok(if parked == 0 {
-            Outcome::Idle
-        } else {
-            Outcome::Parked(parked)
-        });
-    };
-    let policy = policies.find(destination, &claimed.event.kind);
-    let outcome = attempt(&claimed, sink, &policy, metrics);
-    finish(db, &claimed, outcome, metrics)
+/// The parameters of finish.sql.
+#[derive(Default)]
+struct Results<'a> {
+    ids: Vec<Uuid>,
+    tokens: Vec<Uuid>,
+    states: Vec<&'static str>,
+    delays: Vec<f64>,
+    counted: Vec<i32>,
+    reasons: Vec<Option<&'a str>>,
+}
+
+impl<'a> Results<'a> {
+    fn push(
+        &mut self,
+        claimed: &Claimed,
+        state: &'static str,
+        delay: Duration,
+        counted: i32,
+        failure: Option<&'a Failure>,
+    ) {
+        self.ids.push(claimed.event.id);
+        self.tokens.push(claimed.token);
+        self.states.push(state);
+        self.delays.push(delay.as_secs_f64());
+        self.counted.push(counted);
+        self.reasons
+            .push(failure.map(|failure| failure.reason.as_str()));
+    }
+
+    fn finish(&self, db: &mut impl GenericClient) -> Result<HashSet<Uuid>, postgres::Error> {
+        let rows = db.query_typed(
+            FINISH,
+            &[
+                (&self.ids, Type::UUID_ARRAY),
+                (&self.tokens, Type::UUID_ARRAY),
+                (&self.states, Type::TEXT_ARRAY),
+                (&self.delays, Type::FLOAT8_ARRAY),
+                (&self.counted, Type::INT4_ARRAY),
+                (&self.reasons, Type::TEXT_ARRAY),
+            ],
+        )?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
+
+    fn move_to_dead_letter(
+        &self,
+        db: &mut impl GenericClient,
+    ) -> Result<HashSet<Uuid>, postgres::Error> {
+        let rows = db.query_typed(
+            MOVE_TO_DEAD_LETTER,
+            &[
+                (&self.ids, Type::UUID_ARRAY),
+                (&self.tokens, Type::UUID_ARRAY),
+                (&self.reasons, Type::TEXT_ARRAY),
+            ],
+        )?;
+        Ok(rows.iter().map(|row| row.get(0)).collect())
+    }
 }
 
 /// How long to stop claiming while the handler is unavailable.
@@ -286,6 +343,12 @@ impl HandlerPause {
         }
     }
 
+    /// Whether the handler has yet to accept something after a pause. Until then one
+    /// event at a time is enough to find out.
+    pub fn probing(&self) -> bool {
+        self.streak > 1
+    }
+
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -296,6 +359,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_panic_is_a_failed_attempt() {
+        struct Panics;
+        impl Sink for Panics {
+            fn deliver(&self, _: &Event) -> Delivery {
+                panic!("on purpose")
+            }
+        }
+        let id = Uuid::from_u128(1);
+        let claimed = Claimed {
+            event: Event {
+                id,
+                key: String::new(),
+                kind: String::new(),
+                sequence: 1,
+                headers: BTreeMap::new(),
+                payload: String::new(),
+                envelope: String::new(),
+            },
+            token: id,
+            failures: 0,
+        };
+        let outcome = attempt(&claimed, &Panics, &Policy::default(), &WorkerMetrics::new());
+        assert!(matches!(outcome, Outcome::Retry(retried, ..) if retried == id));
+    }
+
+    #[test]
     fn pause_grows_with_distinct_unavailable_events() {
         let mut pause = HandlerPause::default();
         let seconds: Vec<_> = (0..40)
@@ -303,7 +392,9 @@ mod tests {
             .collect();
         assert_eq!(seconds[..6], [0, 1, 2, 4, 5, 5]);
         assert_eq!(seconds[39], 5);
+        assert!(pause.probing());
         pause.reset();
+        assert!(!pause.probing());
         assert_eq!(pause.after_unavailable(Uuid::from_u128(1)), Duration::ZERO);
     }
 
@@ -312,6 +403,7 @@ mod tests {
         let mut pause = HandlerPause::default();
         for _ in 0..40 {
             assert_eq!(pause.after_unavailable(Uuid::nil()), Duration::ZERO);
+            assert!(!pause.probing());
         }
     }
 }

@@ -43,7 +43,7 @@ def claim(db):
 def finish(db, event_id, token, state="done"):
     cursor = psycopg.RawCursor(db)
     return cursor.execute(
-        FINISH, (event_id, token, state, 0.0, int(state != "done"), None)
+        FINISH, ([event_id], [token], [state], [0.0], [int(state != "done")], [None])
     ).rowcount
 
 
@@ -240,10 +240,12 @@ def retry_keeps_id_and_blocks_only_its_key(url):
         ids["a1"], a2, b = add(db, "A", payload), add(db, "A"), add(db, "B")
         with worker(url, handler.port):
             wait_for(lambda: event(db, a2)[0] == "done", "key A to finish")
-        assert handler.ids() == [ids["a1"], b, ids["a1"], a2]
+        delivered = handler.ids()
+        assert delivered.count(b) == 1
+        assert [event_id for event_id in delivered if event_id != b] == [ids["a1"], ids["a1"], a2]
         assert event(db, ids["a1"]) == ("done", 1)
 
-        path, headers, body = handler.requests[0]
+        path, headers, body = next(r for r in handler.requests if r[2]["id"] == ids["a1"])
         seq = db.execute(
             "SELECT seq FROM relaybox.event WHERE id = %s", (ids["a1"],)
         ).fetchone()[0]
