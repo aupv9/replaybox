@@ -165,17 +165,26 @@ def finishing_does_not_walk_other_keys(url):
         early = [add(db, f"early{n}") for n in range(12)]
         fill(db, "later", 20_000)
         db.execute("ANALYZE relaybox.event")
+
+        def rows_read():
+            # Goes on counting for as long as the session has not reported its numbers.
+            return db.execute(
+                "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables"
+                " WHERE relid = 'relaybox.event'::regclass"
+            ).fetchone()[0]
+
         # PostgreSQL may switch to a generic plan for the trigger after five runs.
         for event_id in early:
             with db.transaction():
-                assert finish(db, *claim(db)) == 1
-                rows = db.execute(
-                    "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables"
-                    " WHERE relid = 'relaybox.event'::regclass"
-                ).fetchone()[0]
+                before = rows_read()
+                claimed = claim(db)
+                after_claim = rows_read()
+                assert finish(db, *claimed) == 1
+                after_finish = rows_read()
             assert event(db, event_id)[0] == "done"
-            # claim.sql always reads its whole window, 110 rows here.
-            assert rows < 200, f"claim and finish read {rows} rows"
+            # The window of claim.sql is 110 rows here.
+            assert after_claim - before < 150, f"claim read {after_claim - before} rows"
+            assert after_finish - after_claim < 10, f"finish read {after_finish - after_claim} rows"
 
 
 def many_due_keys_do_not_slow_a_claim(url):

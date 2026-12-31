@@ -7,6 +7,9 @@ SET default_transaction_isolation = 'read committed';
 -- Every worker query has an index to follow, also before the table is analyzed.
 SET enable_seqscan = off;
 SET enable_bitmapscan = off;
+-- They look up a few events by number. Any other join could read the whole table.
+SET enable_mergejoin = off;
+SET enable_hashjoin = off;
 -- claim.sql looks at a bounded number of events and relies on parking to get past
 -- blocked ones, so without 003.sql one long queue could starve every other key.
 DO $$
