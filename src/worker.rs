@@ -95,7 +95,7 @@ fn concurrency() -> usize {
 
 /// Bound how long a dead peer or a stuck query can hold the worker, unless
 /// DATABASE_URL sets its own value.
-fn set_timeouts(config: &mut Config) {
+pub fn set_timeouts(config: &mut Config) {
     if config.get_connect_timeout().is_none() {
         config.connect_timeout(Duration::from_secs(5));
     }

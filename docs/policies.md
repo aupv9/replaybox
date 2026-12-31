@@ -11,7 +11,8 @@ Mỗi đích có một tên và một biến môi trường `DESTINATION_<TÊN>`
 | `amqp://`, `amqps://` | RabbitMQ | [rabbitmq.md](rabbitmq.md) |
 | `sns://`, `sqs://` | Amazon SNS, SQS | [aws.md](aws.md) |
 
-Đích `default` là handler ở `HANDLER_PORT`, trừ khi đặt `DESTINATION_DEFAULT`. Event không có đăng ký nào
+Đích `default` là handler ở `HANDLER_PORT`, trừ khi đặt `DESTINATION_DEFAULT`. Đặt `DESTINATION_DEFAULT=none`
+để worker này không nhận event của `default`. Event không có đăng ký nào
 đi tới `default`.
 
 Gửi một loại event tới nhiều đích:

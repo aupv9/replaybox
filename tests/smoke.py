@@ -35,6 +35,12 @@ def add(db, key, payload=None):
         return str(enqueue(db, key, "test.v1", payload or {}))
 
 
+def add_as_before(db, key):
+    """What the adapters did until they needed 006.sql. For producers during a migration."""
+    query = "SELECT relaybox.enqueue(%s, 'test.v1', '{}'::jsonb)"
+    return str(db.execute(query, (key,)).fetchone()[0])
+
+
 def claim(db):
     row = db.execute(CLAIM).fetchone()
     return row and (row[0], row[1])

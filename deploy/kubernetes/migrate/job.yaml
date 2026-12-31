@@ -1,0 +1,57 @@
+# Run before the new workers are deployed. A Job cannot be changed, so for an upgrade:
+#   kubectl delete job relaybox-migrate --ignore-not-found
+#   kubectl apply -k deploy/kubernetes/migrate
+#   kubectl wait --for=condition=complete --timeout=30m job/relaybox-migrate
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: relaybox-migrate
+  labels: &labels
+    app.kubernetes.io/name: relaybox
+    app.kubernetes.io/component: migrate
+spec:
+  # No deadline: an index on a large table takes as long as it takes.
+  backoffLimit: 5
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/aupv9/replaybox:0.1.0
+          args: [migrate]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: relaybox-migrator
+                  key: url
+            - name: DATABASE_CA_FILE
+              value: /etc/relaybox/ca.crt
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/relaybox
+              readOnly: true
+      volumes:
+        - name: database-ca
+          configMap:
+            name: relaybox-database-ca

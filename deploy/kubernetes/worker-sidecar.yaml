@@ -1,0 +1,127 @@
+# An application with the worker next to it. Copy the parts marked "relaybox" into the
+# Deployment of your own application. Needs Kubernetes 1.29 or later.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  labels: &labels
+    app.kubernetes.io/name: shop
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels:
+        <<: *labels
+        relaybox/metrics: "true" # relaybox
+    spec:
+      # The application stops first and gets what is left of this after its own shutdown.
+      # The worker then needs up to 8 seconds.
+      terminationGracePeriodSeconds: 45
+      initContainers:
+        # relaybox: with restartPolicy Always this is a sidecar. It starts before the
+        # application and stops after it, and events wait until the handler listens.
+        - name: relaybox
+          image: ghcr.io/aupv9/replaybox:0.1.0
+          restartPolicy: Always
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: relaybox-worker
+                  key: url
+            - name: DATABASE_CA_FILE
+              value: /etc/relaybox/ca.crt
+            # The port on which the application handles events, on loopback only.
+            - name: HANDLER_PORT
+              value: "8080"
+            - name: METRICS_ADDR
+              value: 0.0.0.0:9090
+          ports:
+            - name: relaybox
+              containerPort: 9090
+          # Not healthy while the database does not answer. A restart does not help with
+          # that and adds a waiting time, so allow for an outage of five minutes. There is
+          # no readiness probe, because it would take the application out of its Service.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: relaybox
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/relaybox
+              readOnly: true
+      containers:
+        - name: shop
+          image: relaybox-example-app:local # your application
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: shop-database
+                  key: url
+          ports:
+            - name: http
+              containerPort: 8000
+          readinessProbe:
+            tcpSocket:
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: database-ca # relaybox
+          configMap:
+            name: relaybox-database-ca
+---
+# relaybox: a policy that selects a Pod blocks everything it does not list, so the port of
+# the application is here as well.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: shop
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: shop
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: http
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - port: relaybox

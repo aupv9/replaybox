@@ -1,0 +1,59 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: relaybox-purge
+  labels: &labels
+    app.kubernetes.io/name: relaybox
+    app.kubernetes.io/component: purge
+spec:
+  schedule: "17 3 * * *"
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels: *labels
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            runAsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: purge
+              image: ghcr.io/aupv9/replaybox:0.1.0
+              args: [purge, --older-than-days, "30"]
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: relaybox-purger
+                      key: url
+                - name: DATABASE_CA_FILE
+                  value: /etc/relaybox/ca.crt
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 16Mi
+                limits:
+                  memory: 64Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: database-ca
+                  mountPath: /etc/relaybox
+                  readOnly: true
+          volumes:
+            - name: database-ca
+              configMap:
+                name: relaybox-database-ca

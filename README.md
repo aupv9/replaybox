@@ -27,6 +27,8 @@ schema là `relaybox`.
 | [policies.md](docs/policies.md) | Đích giao, retry, fallback, dead letter |
 | [kafka.md](docs/kafka.md), [rabbitmq.md](docs/rabbitmq.md), [aws.md](docs/aws.md) | Cấu hình từng broker |
 | [engine.md](docs/engine.md) | Giao song song và chọn `WORKER_CONCURRENCY` |
+| [deploy.md](docs/deploy.md) | Container, Kubernetes, phát hành |
+| [migration.md](docs/migration.md) | Chạy migration, nâng cấp, quay lại bản trước |
 | [operations.md](docs/operations.md) | Kết nối, phân quyền, metric, replay, dọn dữ liệu |
 | [tracing.md](docs/tracing.md) | OpenTelemetry |
 | [http.md](docs/http.md) | Giao thức HTTP, khi không dùng thư viện |
@@ -96,8 +98,10 @@ bằng `TEST_DATABASE_URL` (role cần quyền CREATEDB). `make clients` và `ma
 | `sql/claim.sql`, `park.sql`, `finish.sql` | Các câu lệnh của worker |
 | `src/worker.rs`, `src/lib.rs` | Vòng lặp worker và xử lý một lượt giao |
 | `src/sinks/` | Các loại đích |
+| `src/migrate.rs` | Lệnh `relaybox migrate` |
 | `src/operator.rs` | Lệnh cho người vận hành |
 | `adapters/`, `handlers/` | Thư viện ghi và nhận event |
+| `deploy/kubernetes/`, `examples/compose/` | Manifest mẫu và hệ thống chạy thử |
 | `monitoring/` | Luật cảnh báo Prometheus và bài thử |
 | `examples/consumer/` | Handler mẫu |
 
@@ -107,4 +111,5 @@ bằng `TEST_DATABASE_URL` (role cần quyền CREATEDB). `make clients` và `ma
 - Giao ít nhất một lần. Handler không dùng thư viện có inbox phải tự chống trùng theo `id`.
 - SNS và SQS mới được thử với bộ giả lập, chưa thử với AWS thật.
 - Spring Boot 3 không được hỗ trợ.
+- Chưa có bản phát hành: image `ghcr.io/aupv9/replaybox` chưa tồn tại, hãy tự build.
 - Chưa chọn giấy phép.

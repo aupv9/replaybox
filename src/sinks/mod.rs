@@ -15,19 +15,25 @@ const PREFIX: &str = "DESTINATION_";
 pub type Destinations = BTreeMap<String, Box<dyn Sink>>;
 
 /// Read `DESTINATION_<NAME>=<url>`. Without `DESTINATION_DEFAULT`, the destination
-/// `default` is the handler on `HANDLER_PORT`.
+/// `default` is the handler on `HANDLER_PORT`. `DESTINATION_DEFAULT=none` leaves it to
+/// other workers.
 pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
     let mut destinations = Destinations::new();
+    let mut serves_default = true;
     for (name, _) in env::vars_os() {
         let Some(name) = name.to_str().and_then(|name| name.strip_prefix(PREFIX)) else {
             continue;
         };
         // The URL may contain a password, so errors must not repeat it.
         let url = env::var(format!("{PREFIX}{name}"))?;
+        if name == "DEFAULT" && url == "none" {
+            serves_default = false;
+            continue;
+        }
         let sink = open(&url).map_err(|error| format!("{PREFIX}{name}: {error}"))?;
         destinations.insert(name.to_lowercase(), sink);
     }
-    if !destinations.contains_key(DEFAULT) {
+    if serves_default && !destinations.contains_key(DEFAULT) {
         let port = match env::var("HANDLER_PORT") {
             Ok(value) => value.parse().ok().filter(|port| *port != 0),
             Err(env::VarError::NotPresent) => Some(8080_u16),
@@ -36,6 +42,9 @@ pub fn from_env() -> Result<Destinations, Box<dyn Error>> {
         .ok_or("HANDLER_PORT must be a port number")?;
         let sink = http::HttpSink::new(&format!("http://127.0.0.1:{port}/internal/outbox"))?;
         destinations.insert(DEFAULT.to_owned(), Box::new(sink));
+    }
+    if destinations.is_empty() {
+        return Err("there is no destination to deliver to".into());
     }
     Ok(destinations)
 }

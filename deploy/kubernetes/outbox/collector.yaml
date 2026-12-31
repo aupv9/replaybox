@@ -1,0 +1,70 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: relaybox-collector
+  labels: &labels
+    app.kubernetes.io/name: relaybox
+    app.kubernetes.io/component: collector
+spec:
+  # Every collector reports the same events, so there must never be two.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels:
+        <<: *labels
+        relaybox/metrics: "true"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: ghcr.io/aupv9/replaybox:0.1.0
+          args: [collector]
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: relaybox-collector
+                  key: url
+            - name: DATABASE_CA_FILE
+              value: /etc/relaybox/ca.crt
+            - name: METRICS_ADDR
+              value: 0.0.0.0:9090
+          ports:
+            - name: relaybox
+              containerPort: 9090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: relaybox
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/relaybox
+              readOnly: true
+      volumes:
+        - name: database-ca
+          configMap:
+            name: relaybox-database-ca

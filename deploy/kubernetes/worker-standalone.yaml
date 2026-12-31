@@ -1,0 +1,84 @@
+# Workers for destinations that are not a handler inside a Pod, such as a broker. Events
+# for the handlers stay with the sidecars.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: relaybox-worker
+  labels: &labels
+    app.kubernetes.io/name: relaybox
+    app.kubernetes.io/component: worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels:
+        <<: *labels
+        relaybox/metrics: "true"
+    spec:
+      terminationGracePeriodSeconds: 15
+      automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: *labels
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: relaybox
+          image: ghcr.io/aupv9/replaybox:0.1.0
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: relaybox-worker
+                  key: url
+            - name: DATABASE_CA_FILE
+              value: /etc/relaybox/ca.crt
+            # Without this the worker would look for a handler on its own loopback, find
+            # none and keep taking events away from the sidecars.
+            - name: DESTINATION_DEFAULT
+              value: none
+            - name: METRICS_ADDR
+              value: 0.0.0.0:9090
+          # One DESTINATION_<NAME> per key.
+          envFrom:
+            - secretRef:
+                name: relaybox-destinations
+          ports:
+            - name: relaybox
+              containerPort: 9090
+          # See worker-sidecar.yaml.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: relaybox
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: database-ca
+              mountPath: /etc/relaybox
+              readOnly: true
+      volumes:
+        - name: database-ca
+          configMap:
+            name: relaybox-database-ca

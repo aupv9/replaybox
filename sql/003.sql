@@ -1,6 +1,8 @@
 -- Lets workers park blocked events. Run once with the migration role, after 002.sql
 -- and before deploying a worker that has park.sql. Older workers keep working.
 BEGIN;
+-- CREATE TRIGGER waits for writers and holds up new ones meanwhile, so give up soon.
+SET LOCAL lock_timeout = '2s';
 
 -- A parked event is ready with available_at = 'infinity', which keeps it out of the
 -- range that claim.sql scans. Whatever finishes or removes the event in front of it,
