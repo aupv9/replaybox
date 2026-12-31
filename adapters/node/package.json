@@ -4,6 +4,13 @@
   "private": true,
   "description": "Ghi event vào outbox trong transaction pg của caller",
   "type": "module",
-  "exports": "./index.js",
-  "engines": { "node": ">=20" }
+  "exports": {
+    "types": "./index.d.ts",
+    "default": "./index.js"
+  },
+  "engines": { "node": ">=20" },
+  "peerDependencies": { "@opentelemetry/api": "^1.3.0" },
+  "peerDependenciesMeta": {
+    "@opentelemetry/api": { "optional": true }
+  }
 }

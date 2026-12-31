@@ -250,7 +250,11 @@ def worker_waits_for_the_migration(url):
         Handler() as handler,
         worker(outdated, handler.port) as process,
     ):
-        first, second = add(db, "A"), add(db, "A")
+        # Producers of that time, before the other functions existed.
+        first, second = (
+            str(db.execute("SELECT relaybox.enqueue('A', 'test.v1', '{}')").fetchone()[0])
+            for _ in range(2)
+        )
         message = "apply the migrations up to sql/007.sql first"
         wait_for(lambda: message in process.read_log(), "log line")
         assert event(db, first) == ("ready", 0) and not handler.ids()

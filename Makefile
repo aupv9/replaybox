@@ -65,7 +65,7 @@ alerts: ## Test the Prometheus alert rules (needs Docker)
 	docker run --rm -v "$(CURDIR)/monitoring:/monitoring:ro" --entrypoint promtool \
 		prom/prometheus:v3.17.0 test rules /monitoring/alerts_test.yml
 
-clients: .venv/.installed ## Test commit/rollback through all four adapters
+clients: .venv/.installed ## Test the same scenario through all four adapters
 	$(PYTHON) tests/clients/run.py
 
 test: unit smoke consumer metrics replay resilience access features tls alerts clients ## Run all tests

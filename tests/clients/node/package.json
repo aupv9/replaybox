@@ -3,7 +3,14 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@opentelemetry/api": "^1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.2.0",
     "pg": "^8.23.1",
     "relaybox": "file:../../../adapters/node"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.23.1",
+    "typescript": "^7.1.2"
   }
 }
