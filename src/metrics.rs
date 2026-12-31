@@ -174,7 +174,7 @@ pub fn collect_backlog(database: &Database) -> Result<String, postgres::Error> {
         &registry,
         Gauge::new(
             "replaybox_oldest_pending_seconds",
-            "Age of the oldest unfinished event, dead included; 0 when there is none",
+            "How long the oldest unfinished event has been due, dead included; 0 when there is none",
         ),
     )
     .set(row.get("oldest_seconds"));

@@ -34,6 +34,22 @@ tests:
               description: "Fix the handler and check the effect at the destination before replaying."
       - { eval_time: 3m, alertname: ReplayboxDeadEvents, exp_alerts: [] }
 
+  - name: new dead letters alert for ten minutes, old ones do not
+    interval: 1m
+    input_series:
+      - series: replaybox_dead_letters
+        values: 1x11 3x20
+    alert_rule_test:
+      - { eval_time: 11m, alertname: ReplayboxNewDeadLetters, exp_alerts: [] }
+      - eval_time: 12m
+        alertname: ReplayboxNewDeadLetters
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "Events were moved to dead_letter, 3 are there now"
+              description: "They do not block their keys. Check last_error in relaybox.dead_event."
+      - { eval_time: 22m, alertname: ReplayboxNewDeadLetters, exp_alerts: [] }
+
   - name: old backlog alerts only after five minutes
     interval: 1m
     input_series:

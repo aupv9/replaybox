@@ -89,6 +89,19 @@ def collector_reports_backlog(url):
         assert 300 <= oldest < 310, oldest
 
 
+def delayed_events_are_not_old_before_their_time(url):
+    with connect(url) as db, relaybox(url, "collector", **ANY_PORT) as collector:
+        for key, due in (("A", 3600), ("B", -10)):
+            db.execute(
+                "SELECT relaybox.enqueue(%s, 'test.v1', '{}', '{}', now() + make_interval(secs => %s))",
+                (key, due),
+            )
+        db.execute("UPDATE relaybox.event SET created_at = now() - interval '900 seconds'")
+        assert 10 <= samples(collector)["replaybox_oldest_pending_seconds"] < 20
+        db.execute("DELETE FROM relaybox.event WHERE stream = 'B'")
+        assert samples(collector)["replaybox_oldest_pending_seconds"] == 0
+
+
 def collector_fails_the_scrape_when_the_query_fails(url):
     with connect(url) as db, relaybox(url, "collector", **ANY_PORT) as collector:
         db.execute("ALTER SCHEMA relaybox RENAME TO hidden")
@@ -171,6 +184,7 @@ if __name__ == "__main__":
     main(
         [
             collector_reports_backlog,
+            delayed_events_are_not_old_before_their_time,
             collector_fails_the_scrape_when_the_query_fails,
             worker_counts_outcomes,
             logs_and_metrics_hide_event_data,

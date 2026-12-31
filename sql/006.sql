@@ -19,7 +19,9 @@ ALTER TABLE relaybox.event
   ADD COLUMN destination text NOT NULL DEFAULT 'default',
   -- The key as the producer gave it, when stream is not the same.
   ADD COLUMN key         text,
-  ADD COLUMN last_error  text;
+  ADD COLUMN last_error  text,
+  -- As the producer asked. available_at changes with every attempt.
+  ADD COLUMN deliver_at  timestamptz;
 
 -- Which destinations get their own copy of an event. A type without a row goes to
 -- 'default'. Applies to events enqueued from now on.
@@ -166,11 +168,12 @@ BEGIN
     )
     ORDER BY 1
   LOOP
-    INSERT INTO relaybox.event (stream, key, destination, kind, payload, headers, available_at)
+    INSERT INTO relaybox.event
+      (stream, key, destination, kind, payload, headers, available_at, deliver_at)
     VALUES (
       CASE target WHEN 'default' THEN k ELSE target || ':' || k END,
       CASE target WHEN 'default' THEN NULL ELSE k END,
-      target, t, body, enqueue.headers, greatest(deliver_at, now())
+      target, t, body, enqueue.headers, greatest(enqueue.deliver_at, now()), enqueue.deliver_at
     )
     RETURNING id INTO event_id;
     first_id := coalesce(first_id, event_id);
@@ -217,7 +220,7 @@ SELECT pg_temp.hand_over(f, 'relaybox_enqueue_owner') FROM unnest(ARRAY[
   'relaybox.enqueue(text, text, jsonb)',
   'relaybox.enqueue_many(text[], text[], jsonb[], jsonb)'
 ]::regprocedure[]) f;
-GRANT INSERT (stream, key, destination, kind, payload, headers, available_at)
+GRANT INSERT (stream, key, destination, kind, payload, headers, available_at, deliver_at)
   ON relaybox.event TO relaybox_enqueue_owner;
 GRANT SELECT ON relaybox.subscription TO relaybox_enqueue_owner;
 
@@ -366,7 +369,7 @@ BEGIN
       'EXECUTE ON FUNCTION relaybox.move_to_dead_letter(uuid, uuid, text)'
     ]
     WHEN 'collector' THEN ARRAY[
-      'SELECT (state, created_at) ON relaybox.event',
+      'SELECT (state, created_at, deliver_at) ON relaybox.event',
       'SELECT (id) ON relaybox.dead_letter'
     ]
     WHEN 'viewer' THEN ARRAY[

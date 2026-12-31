@@ -9,6 +9,14 @@ groups:
           summary: "{{ $value }} dead event(s) are blocking their keys"
           description: "Fix the handler and check the effect at the destination before replaying."
 
+      - alert: ReplayboxNewDeadLetters
+        expr: replaybox_dead_letters > replaybox_dead_letters offset 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Events were moved to dead_letter, {{ $value }} are there now"
+          description: "They do not block their keys. Check last_error in relaybox.dead_event."
+
       - alert: ReplayboxPendingTooOld
         expr: replaybox_oldest_pending_seconds > 60
         for: 5m
